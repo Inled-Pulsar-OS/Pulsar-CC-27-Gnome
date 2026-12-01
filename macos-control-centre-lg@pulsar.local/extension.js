@@ -189,9 +189,19 @@ const LG_OVERRIDE = 'background-color: transparent !important;';
  * No .po/.mo files to compile: the package stays a plain "install.sh". */
 const STRINGS = {
     // key:  night       dnd                 display     sound     notPlaying              on        off
-    en: {night: 'Night Shift', dnd: 'Do Not Disturb', display: 'Display', sound: 'Sound',
+    en: {night: 'Night Shift', dnd: 'Do Not Disturb', display: 'Display', sound: 'Sound', mic: 'Microphone',
+         output: 'Output Devices', input: 'Input Devices', soundSettings: 'Sound Settings…',
          notPlaying: 'Not Playing', on: 'On', off: 'Off', editControls: 'Edit Controls',
-         focus: 'Focus'},
+         focus: 'Focus', media: 'Music', dark: 'Dark Mode', mirror: 'Screen Mirroring',
+         shelf: 'Available', allBlocks: 'All controls are in the panel', reset: 'Reset',
+         done: 'Done', back: 'Back', networks: 'Networks', devices: 'Devices',
+         noWifiDev: 'No Wi-Fi device found.', noNetworks: 'No networks found.',
+         connected: 'Connected', paired: 'Paired', noNM: 'NetworkManager unavailable.',
+         noBt: 'No Bluetooth devices.', noBlueZ: 'BlueZ unavailable.',
+         noDevices: 'No devices.', shot: 'Screenshot',
+         wifiSettings: 'Wi-Fi Settings…', btSettings: 'Bluetooth Settings…',
+         displaySettings: 'Display Settings…', notifSettings: 'Notification Settings…',
+         dndShort: 'Do Not Disturb'},
     it: {night: 'Luce notturna', dnd: 'Non disturbare', display: 'Schermo', sound: 'Audio',
          notPlaying: 'Non in riproduzione', on: 'Attivo', off: 'Non attivo',
          editControls: 'Modifica controlli', focus: 'Focus',
@@ -202,7 +212,16 @@ const STRINGS = {
     de: {night: 'Nachtlicht', dnd: 'Nicht stören', display: 'Bildschirm', sound: 'Ton',
          notPlaying: 'Keine Wiedergabe', on: 'Ein', off: 'Aus'},
     es: {night: 'Modo nocturno', dnd: 'No molestar', display: 'Pantalla', sound: 'Sonido',
-         notPlaying: 'Sin reproducción', on: 'Activado', off: 'Desactivado'},
+         notPlaying: 'Sin reproducción', on: 'Activado', off: 'Desactivado',
+         onF: 'Activada', offF: 'Desactivada', editControls: 'Editar controles',
+         focus: 'Concentración', media: 'Música', dark: 'Modo oscuro', shelf: 'Disponibles',
+         allBlocks: 'Todos los controles están en el panel', reset: 'Restablecer', done: 'Listo',
+         back: 'Atrás', networks: 'Redes', devices: 'Dispositivos',
+         noWifiDev: 'No se encontró dispositivo Wi-Fi.', noNetworks: 'No se encontraron redes.',
+         connected: 'Conectado', paired: 'Enlazado', noNM: 'NetworkManager no disponible.',
+         noBt: 'No hay dispositivos Bluetooth.', noBlueZ: 'BlueZ no disponible.',
+         output: 'Dispositivos de salida', input: 'Dispositivos de entrada',
+         mic: 'Micrófono', soundSettings: 'Ajustes de sonido…', dndShort: 'No molestar'},
     pt: {night: 'Modo noturno', dnd: 'Não incomodar', display: 'Ecrã', sound: 'Som',
          notPlaying: 'Nada em reprodução', on: 'Ativado', off: 'Desativado'},
     'pt-br': {night: 'Modo noturno', dnd: 'Não incomodar', display: 'Tela', sound: 'Som',
@@ -250,16 +269,16 @@ const STRINGS = {
 // 'it_IT.UTF-8' -> 'it'; Portuguese keeps its own entry for Brazil.
 function detectLang() {
     try {
-        const raw = (GLib.get_language_names()[0] || 'en').toLowerCase();
+        const raw = (GLib.get_language_names()[0] || 'es').toLowerCase();
         if (raw.startsWith('pt_br') || raw.startsWith('pt-br'))
             return 'pt-br';
         const base = raw.split(/[._-]/)[0];       // it_IT.UTF-8 -> it
         if (STRINGS[base])
             return base;
         const two = base.slice(0, 2);             // zh_CN -> zh
-        return STRINGS[two] ? two : 'en';
+        return STRINGS[two] ? two : 'es';
     } catch (e) {
-        return 'en';
+        return 'es';
     }
 }
 const UI_LANG = detectLang();
@@ -290,6 +309,8 @@ const HELPERS = {
     STRINGS,
     tr,
     UI_LANG,
+    Volume,
+    getMixer: () => (Volume.getMixerControl ? Volume.getMixerControl() : null),
 };
 // Text in the language of the PC. Gendered variants (onF/offF) fall back to
 // on/off, and any missing key falls back to English.
@@ -634,7 +655,15 @@ function sliderTile(title, lowIcon, highIcon, onTrail) {
 
     if (onTrail) {
         bindPress(trail);
-        trail.connect('clicked', () => onTrail());
+        trail.connect('clicked', () => onTrail(trail));
+        if (bar.titleLabel) {
+            bar.titleLabel.reactive = true;
+            bindPress(bar.titleLabel);
+            bar.titleLabel.connect('button-press-event', () => {
+                onTrail(trail);
+                return Clutter.EVENT_STOP;
+            });
+        }
     }
 
     // While you drag, the whole bar lifts a little and settles back on release.
@@ -698,7 +727,13 @@ export default class MacControlCentre extends Extension {
         } catch (e) {
             this._colorSettings = null;
         }
+        try {
+            this._mixer = Volume.getMixerControl();
+        } catch (e) {
+            console.warn(`macos-cc: mixer init failed: ${e}`);
+        }
 
+        this._applyTransparentContainer(true);
         this._buildPanel();
         // Marks the built-in gliding sliders (fresh extension.js): pannelli.js
         // looks for this marker, so its own glide hook stays off and the two
@@ -781,9 +816,25 @@ export default class MacControlCentre extends Extension {
         } catch (e) { /* ignore */ }
         for (const [child, i] of this._removed ?? [])
             this._qs.menu.box.insert_child_at_index(child, i);
+        this._applyTransparentContainer(false);
         this._removed = [];
         this._ifaceSettings = this._notifSettings = this._colorSettings = null;
         this._mixer = null;
+        this._mic = null;
+    }
+
+    _applyTransparentContainer(enable) {
+        const menu = this._qs?.menu;
+        if (!menu) return;
+        const cls = 'mac-cc-quick-settings';
+
+        for (const actor of [menu.actor, menu.box, menu._boxPointer, menu._boxPointer?.bin]) {
+            if (!actor) continue;
+            if (enable)
+                actor.add_style_class_name(cls);
+            else
+                actor.remove_style_class_name(cls);
+        }
     }
 
     /* Cascading entrance of the tiles when the panel opens.
@@ -953,12 +1004,15 @@ export default class MacControlCentre extends Extension {
 
         /* Sliders */
         this._display = sliderTile(tr('display'), 'mc:sun-min', 'mc:sun-max');
-        this._sound = sliderTile(tr('sound'), 'mc:speaker-low', 'mc:speaker-high', () => {
-            this._qs.menu.close();
-            launch('gnome-control-center sound');
+        this._sound = sliderTile(tr('sound'), 'mc:speaker-low', 'mc:speaker-high', (btn) => {
+            this._openPanel('sound', btn || this._sound);
+        });
+        this._mic = sliderTile(tr('mic'), 'audio-input-microphone-low-symbolic', 'audio-input-microphone-high-symbolic', (btn) => {
+            this._openPanel('sound', btn || this._mic);
         });
         panel.add_child(this._display);
         panel.add_child(this._sound);
+        panel.add_child(this._mic);
 
         /* "Edit Controls", like the reference's bottom capsule. */
         const editRow = new St.BoxLayout({
@@ -997,11 +1051,28 @@ export default class MacControlCentre extends Extension {
             if (this._building)
                 return;
             try {
+                this._mixer ??= Volume.getMixerControl();
                 const sink = this._mixer.get_default_sink();
-                sink.volume = this._sound.slider.value * this._mixer.get_vol_max_norm();
-                sink.push_volume();
+                if (sink) {
+                    sink.volume = this._sound.slider.value * this._mixer.get_vol_max_norm();
+                    sink.push_volume();
+                }
             } catch (e) {
                 console.warn(`macos-cc: volume: ${e}`);
+            }
+        });
+        this._mic.slider.connect('notify::value', () => {
+            if (this._building)
+                return;
+            try {
+                this._mixer ??= Volume.getMixerControl();
+                const source = this._mixer.get_default_source();
+                if (source) {
+                    source.volume = this._mic.slider.value * this._mixer.get_vol_max_norm();
+                    source.push_volume();
+                }
+            } catch (e) {
+                console.warn(`macos-cc: mic volume: ${e}`);
             }
         });
 
@@ -1011,7 +1082,7 @@ export default class MacControlCentre extends Extension {
             this._wifi, this._bt, this._mediaTile,
             this._night, this._stage, this._mirror,
             this._dark, this._shot, this._dnd,
-            this._display, this._sound, editBtn,
+            this._display, this._sound, this._mic, editBtn,
         ];
         for (const a of this._enterActors)
             pivot(a);
@@ -1212,6 +1283,9 @@ export default class MacControlCentre extends Extension {
             const sink = this._mixer.get_default_sink();
             if (sink)
                 glideTo(this._sound.slider, Math.min(1, sink.volume / this._mixer.get_vol_max_norm()));
+            const source = this._mixer.get_default_source();
+            if (source && this._mic)
+                glideTo(this._mic.slider, Math.min(1, source.volume / this._mixer.get_vol_max_norm()));
         } catch (e) {
             console.warn(`macos-cc: mixer unavailable: ${e}`);
         }
