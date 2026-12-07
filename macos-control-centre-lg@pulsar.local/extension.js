@@ -1002,6 +1002,15 @@ export default class MacControlCentre extends Extension {
         row4.add_child(this._dnd);
         panel.add_child(row4);
 
+        /* Row: Ethernet pill */
+        const rowEth = new St.BoxLayout({style_class: 'mac-row'});
+        this._ethernet = wideTile('network-wired-symbolic', 'Ethernet', '', '',
+            () => this._toggleEthernet(),
+            (anchor) => this._openPanel('ethernet', anchor)
+        );
+        rowEth.add_child(this._ethernet);
+        panel.add_child(rowEth);
+
         /* Sliders */
         this._display = sliderTile(tr('display'), 'mc:sun-min', 'mc:sun-max');
         this._sound = sliderTile(tr('sound'), 'mc:speaker-low', 'mc:speaker-high', (btn) => {
@@ -1082,6 +1091,7 @@ export default class MacControlCentre extends Extension {
             this._wifi, this._bt, this._mediaTile,
             this._night, this._stage, this._mirror,
             this._dark, this._shot, this._dnd,
+            this._ethernet,
             this._display, this._sound, this._mic, editBtn,
         ];
         for (const a of this._enterActors)
@@ -1221,6 +1231,36 @@ export default class MacControlCentre extends Extension {
         this._refresh();
     }
 
+    _toggleEthernet() {
+        Gio.DBus.system.call('org.freedesktop.NetworkManager', '/org/freedesktop/NetworkManager',
+            'org.freedesktop.NetworkManager', 'GetDevices', null, null, Gio.DBusCallFlags.NONE, -1, null, (c, res) => {
+                try {
+                    const [paths] = c.call_finish(res).deep_unpack();
+                    for (const p of paths) {
+                        propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', p,
+                            'org.freedesktop.NetworkManager.Device', 'DeviceType', dtype => {
+                                if (dtype !== 1) return;
+                                propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', p,
+                                    'org.freedesktop.NetworkManager.Device', 'Interface', iface => {
+                                        if (!iface) return;
+                                        propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', p,
+                                            'org.freedesktop.NetworkManager.Device', 'State', st => {
+                                                const cmd = st === 100
+                                                    ? `nmcli device disconnect "${iface}"`
+                                                    : `nmcli device connect "${iface}"`;
+                                                launch(cmd);
+                                                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 700, () => {
+                                                    if (this._panel) this._refresh();
+                                                    return GLib.SOURCE_REMOVE;
+                                                });
+                                            });
+                                    });
+                            });
+                    }
+                } catch (e) {}
+            });
+    }
+
     /* ---------- state sync ---------- */
     _refresh() {
         this._building = true;
@@ -1258,6 +1298,38 @@ export default class MacControlCentre extends Extension {
         const dnd = !this._notifSettings.get_boolean('show-banners');
         setOn(this._dnd._bubble, dnd, this._dnd);
         this._dnd._sub.text = dnd ? tr('on') : tr('off');
+
+        if (this._ethernet) {
+            this._ethernet._sub.text = tr('off');
+            setOn(this._ethernet._bubble, false, this._ethernet);
+            Gio.DBus.system.call('org.freedesktop.NetworkManager', '/org/freedesktop/NetworkManager',
+                'org.freedesktop.NetworkManager', 'GetDevices', null, null, Gio.DBusCallFlags.NONE, -1, null, (c, res) => {
+                    try {
+                        const [paths] = c.call_finish(res).deep_unpack();
+                        for (const p of paths) {
+                            propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', p,
+                                'org.freedesktop.NetworkManager.Device', 'DeviceType', dtype => {
+                                    if (dtype !== 1 || !this._ethernet) return;
+                                    propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', p,
+                                        'org.freedesktop.NetworkManager.Device', 'State', st => {
+                                            if (!this._ethernet) return;
+                                            const connected = st === 100;
+                                            setOn(this._ethernet._bubble, connected, this._ethernet);
+                                            if (connected) {
+                                                propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', p,
+                                                    'org.freedesktop.NetworkManager.Device', 'Interface', iface => {
+                                                        if (this._ethernet)
+                                                            this._ethernet._sub.text = iface || tr('on');
+                                                    });
+                                            } else {
+                                                this._ethernet._sub.text = tr('off');
+                                            }
+                                        });
+                                });
+                        }
+                    } catch (e) {}
+                });
+        }
         
         // Syncs the dark mode state
         const dark = this._ifaceSettings.get_string('color-scheme') === 'prefer-dark';

@@ -1143,16 +1143,18 @@ export function crea(ext, h) {
         pill(ext._bt, 36);
         pill(ext._night, 36);
         pill(ext._dnd, 36);
+        pill(ext._ethernet, 36);
         // A little less round than the pills: at 62px tall a capsule read as a
         // lozenge, while the reference keeps a softer, boxier rounded rect.
         pill(ext._display, 26);
         pill(ext._sound, 26);
+        pill(ext._mic, 26);
         /* The option disc inside every pill was a 38% white sheen, which over
          * the dark glass read as a grey circle instead of glass. The fill is
          * painted by controlCenter.js, which the shell caches until a login, so
          * the draw is replaced here on the live shape, same geometry (disc at
          * cx 33, r 19) and much less white. */
-        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd])
+        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet])
             transparentDisc(t);
         /* The whole panel is scaled up by GROW ~5% from the geometry
          * controlCenter.js was built with (146x68 pills, 303x62 sliders,
@@ -1167,7 +1169,7 @@ export function crea(ext, h) {
          * re-imported on every enable. The stylesheet carries the same numbers,
          * so a pod's own CSS box and the pod cannot disagree. */
         const GROW = 1.05;
-        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd]) {
+        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet]) {
             try {
                 if (!t || t._macTall)
                     continue;
@@ -1227,7 +1229,7 @@ export function crea(ext, h) {
          * edge exactly where the text block starts. Done here, on the
          * live pods, because controlCenter.js is cached by the shell until a
          * login; the hit area and the glyph follow the disc. */
-        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd]) {
+        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet]) {
             try {
                 const sh = t && t.shape;
                 if (!sh || sh._macDiscFit)
@@ -1338,7 +1340,7 @@ export function crea(ext, h) {
      * controls moved by the same factor (they are positioned in the pod's own
      * coordinates by controlCenter.js). */
     function fitSliders() {
-        for (const b of [ext._display, ext._sound]) {
+        for (const b of [ext._display, ext._sound, ext._mic]) {
             try {
                 if (!b || b._macSliderFit)
                     continue;
@@ -1489,16 +1491,18 @@ export function crea(ext, h) {
     function layoutDefs() {
         return {
             wifi: {kind: 'toggle', span: 2, actor: ext._wifi, name: 'Wi-Fi'},
-            media: {kind: 'media', span: 2, actor: ext._mediaTile, name: tr('media', 'Lettore')},
+            media: {kind: 'media', span: 2, actor: ext._mediaTile, name: tr('media', 'Música')},
             bluetooth: {kind: 'toggle', span: 2, actor: ext._bt, name: 'Bluetooth'},
-            night: {kind: 'toggle', span: 2, actor: ext._night, name: tr('night', 'Luce notturna')},
+            night: {kind: 'toggle', span: 2, actor: ext._night, name: tr('night', 'Modo nocturno')},
             stage: {kind: 'circle', span: 1, actor: ext._stage, name: 'Stage Manager'},
-            mirror: {kind: 'circle', span: 1, actor: ext._mirror, name: 'Mirroring'},
-            dark: {kind: 'circle', span: 1, actor: ext._dark, name: tr('dark', 'Modalità scura')},
-            shot: {kind: 'circle', span: 1, actor: ext._shot, name: 'Screenshot'},
-            focus: {kind: 'toggle', span: 2, actor: ext._dnd, name: tr('focus', 'Focus')},
-            display: {kind: 'slider', span: 4, actor: ext._display, name: tr('display', 'Display')},
-            sound: {kind: 'slider', span: 4, actor: ext._sound, name: tr('sound', 'Suono')},
+            mirror: {kind: 'circle', span: 1, actor: ext._mirror, name: tr('mirror', 'Duplicar pantalla')},
+            dark: {kind: 'circle', span: 1, actor: ext._dark, name: tr('dark', 'Modo oscuro')},
+            shot: {kind: 'circle', span: 1, actor: ext._shot, name: tr('shot', 'Captura')},
+            focus: {kind: 'toggle', span: 2, actor: ext._dnd, name: tr('focus', 'Concentración')},
+            ethernet: {kind: 'toggle', span: 2, actor: ext._ethernet, name: 'Ethernet'},
+            display: {kind: 'slider', span: 4, actor: ext._display, name: tr('display', 'Pantalla')},
+            sound: {kind: 'slider', span: 4, actor: ext._sound, name: tr('sound', 'Sonido')},
+            mic: {kind: 'slider', span: 4, actor: ext._mic, name: tr('mic', 'Micrófono')},
         };
     }
     // The panel exactly as it ships: every block has its own cell, so a drag
@@ -1515,8 +1519,10 @@ export function crea(ext, h) {
         {id: 'dark', span: 1, col: 0, row: 3},
         {id: 'shot', span: 1, col: 1, row: 3},
         {id: 'focus', span: 2, col: 2, row: 3},
-        {id: 'display', span: 4, col: 0, row: 4},
-        {id: 'sound', span: 4, col: 0, row: 5},
+        {id: 'ethernet', span: 2, col: 0, row: 4},
+        {id: 'display', span: 4, col: 0, row: 5},
+        {id: 'sound', span: 4, col: 0, row: 6},
+        {id: 'mic', span: 4, col: 0, row: 7},
     ];
 
     /* Footprint of a block in cells. */
@@ -1934,8 +1940,19 @@ export function crea(ext, h) {
                     out.push({id: it.id, span: want, col, row});
                 }
             }
-            if (out.length)
+            if (out.length) {
+                if (!seen.has('mic') && defs.mic) {
+                    const soundIdx = out.findIndex(e => e.id === 'sound');
+                    const soundRow = soundIdx >= 0 ? out[soundIdx].row : 5;
+                    out.splice(soundIdx >= 0 ? soundIdx + 1 : out.length, 0, {
+                        id: 'mic',
+                        span: 4,
+                        col: 0,
+                        row: soundRow >= 0 ? soundRow + 1 : -1
+                    });
+                }
                 return out;
+            }
         } catch (e) { warn(`layout parse: ${e && (e.message || e)}`); }
         return DEFAULT_LAYOUT.map((it) => ({...it}));
     }
@@ -2525,7 +2542,7 @@ export function crea(ext, h) {
              * waiting side by side, a slider taking a row of its own. */
             if (missing.length) {
                 shelf.add_child(new St.Label({
-                    text: tr('shelf', 'Disponibili'),
+                    text: tr('shelf', 'Disponibles'),
                     style_class: 'mac-edit-drawer-label',
                     x_align: Clutter.ActorAlign.CENTER,
                 }));
@@ -2547,13 +2564,13 @@ export function crea(ext, h) {
                 box.add_child(shelf);
             } else {
                 box.add_child(new St.Label({
-                    text: tr('allBlocks', 'Tutti i blocchi sono nel pannello'),
+                    text: tr('allBlocks', 'Todos los controles están en el panel'),
                     style_class: 'mac-edit-drawer-label',
                     x_align: Clutter.ActorAlign.CENTER,
                 }));
             }
             const reset = new St.Button({
-                label: tr('reset', 'Ripristina'),
+                label: tr('reset', 'Restablecer'),
                 style_class: 'mac-edit-drawer-item mac-edit-reset',
                 can_focus: false,
                 x_align: Clutter.ActorAlign.CENTER,
@@ -2686,7 +2703,7 @@ export function crea(ext, h) {
         editMode = on;
         try {
             if (editLabel)
-                editLabel.text = on ? tr('done', 'Fatto') : editLabelText;
+                editLabel.text = on ? tr('done', 'Listo') : editLabelText;
         } catch (e) {}
         if (on) {
             rebuildBadges();
@@ -3067,7 +3084,7 @@ export function crea(ext, h) {
 
     function backRow() {
         const b = new St.Button({style_class: 'mac-panel-back mac-panel-item', x_expand: true,
-            child: mkRow('go-previous-symbolic', tr('back', 'Back'))});
+            child: mkRow('go-previous-symbolic', tr('back', 'Atrás'))});
         b.connect('clicked', () => back());
         return b;
     }
@@ -3122,10 +3139,10 @@ export function crea(ext, h) {
             .then((on) => { sw.checked = !!on; }).catch(() => {}).then(() => { quiet = false; });
         detailCont.add_child(backRow());
         detailCont.add_child(headerRow('Wi-Fi', sw));
-        detailCont.add_child(section(tr('networks', 'Networks')));
+        detailCont.add_child(section(tr('networks', 'Redes')));
         detailCont.add_child(scrollList(list));
         detailCont.add_child(sep());
-        detailCont.add_child(settingsRow('gnome-control-center wifi', 'Wi-Fi Settings…', 'mac-chip-blue'));
+        detailCont.add_child(settingsRow('gnome-control-center wifi', tr('wifiSettings', 'Ajustes de Wi-Fi…'), 'mac-chip-blue'));
         return list;
     }
 
@@ -3167,11 +3184,92 @@ export function crea(ext, h) {
         }).catch(() => {}).then(() => { quiet = false; });
         detailCont.add_child(backRow());
         detailCont.add_child(headerRow('Bluetooth', sw));
-        detailCont.add_child(section(tr('devices', 'Devices')));
+        detailCont.add_child(section(tr('devices', 'Dispositivos')));
         detailCont.add_child(scrollList(list));
         detailCont.add_child(sep());
-        detailCont.add_child(settingsRow('gnome-control-center bluetooth', 'Bluetooth Settings…', 'mac-chip-blue'));
+        detailCont.add_child(settingsRow('gnome-control-center bluetooth', tr('btSettings', 'Ajustes de Bluetooth…'), 'mac-chip-blue'));
         return list;
+    }
+
+    function skeletonSound() {
+        detailCont.add_child(backRow());
+        detailCont.add_child(sep());
+        detailCont.add_child(headerRow(tr('sound', 'Sonido'), null));
+        detailCont.add_child(sep());
+        detailCont.add_child(section(tr('output', 'Dispositivos de salida')));
+        const listOut = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
+        detailCont.add_child(scrollList(listOut));
+        detailCont.add_child(sep());
+        detailCont.add_child(section(tr('input', 'Dispositivos de entrada')));
+        const listIn = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
+        detailCont.add_child(scrollList(listIn));
+        detailCont.add_child(sep());
+        detailCont.add_child(settingsRow('gnome-control-center sound', tr('soundSettings', 'Ajustes de sonido…'), 'mac-chip-blue'));
+        populateSound(listOut, listIn);
+    }
+
+    function populateSound(listOut, listIn) {
+        clearChildren(listOut);
+        clearChildren(listIn);
+        try {
+            const mixer = ext._mixer || (h.getMixer ? h.getMixer() : null);
+            if (!mixer) {
+                listOut.add_child(infoRow(tr('noDevices', 'No hay dispositivos.')));
+                return;
+            }
+            const defSink = mixer.get_default_sink();
+            const sinks = mixer.get_sinks() || [];
+            if (!sinks.length) {
+                listOut.add_child(infoRow(tr('noDevices', 'No hay dispositivos de salida.')));
+            } else {
+                for (const sink of sinks) {
+                    const isDefault = defSink && sink.get_id() === defSink.get_id();
+                    const sName = (sink.get_name() || '').toLowerCase();
+                    const iconName = sName.includes('headphone') || sName.includes('bluez')
+                        ? 'audio-headphones-symbolic'
+                        : 'audio-speakers-symbolic';
+                    const right = isDefault ? new St.Label({text: '✓', style_class: 'mac-panel-sub'}) : null;
+                    const row = mkRow(iconName, sink.get_description() || sink.get_name(), right, isDefault ? 'mac-chip-blue' : 'mac-chip-gray');
+                    const b = new St.Button({style_class: 'mac-panel-item', x_expand: true, child: row});
+                    b.connect('clicked', () => {
+                        try {
+                            mixer.set_default_sink(sink);
+                            syncMainTiles();
+                            populateSound(listOut, listIn);
+                        } catch (e) {
+                            warn(`set_default_sink failed: ${e}`);
+                        }
+                    });
+                    listOut.add_child(b);
+                }
+            }
+
+            const defSource = mixer.get_default_source();
+            const sources = mixer.get_sources() || [];
+            if (!sources.length) {
+                listIn.add_child(infoRow(tr('noDevices', 'No hay dispositivos de entrada.')));
+            } else {
+                for (const source of sources) {
+                    const isDefault = defSource && source.get_id() === defSource.get_id();
+                    const iconName = 'audio-input-microphone-symbolic';
+                    const right = isDefault ? new St.Label({text: '✓', style_class: 'mac-panel-sub'}) : null;
+                    const row = mkRow(iconName, source.get_description() || source.get_name(), right, isDefault ? 'mac-chip-purple' : 'mac-chip-gray');
+                    const b = new St.Button({style_class: 'mac-panel-item', x_expand: true, child: row});
+                    b.connect('clicked', () => {
+                        try {
+                            mixer.set_default_source(source);
+                            syncMainTiles();
+                            populateSound(listOut, listIn);
+                        } catch (e) {
+                            warn(`set_default_source failed: ${e}`);
+                        }
+                    });
+                    listIn.add_child(b);
+                }
+            }
+        } catch (e) {
+            warn(`populateSound failed: ${e}`);
+        }
     }
 
     function skeletonSimple(title, extra) {
@@ -3460,24 +3558,8 @@ export function crea(ext, h) {
             let list = null;
             if (kind === 'wifi') list = skeletonWifi();
             else if (kind === 'bluetooth') list = skeletonBluetooth();
-            else if (kind === 'sound') skeletonSimple(tr('sound', 'Sound'), () => {
-                detailCont.add_child(section(tr('output', 'Output Devices')));
-                // The speaker waves ripple when the output is toggled.
-                const spk = makeGlyph('speaker', 16, h, 'mac-panel-icon');
-                spk.set(true, false);
-                spk.pulse();
-                const out = mkSwitch(true, (on) => {
-                    spk.set(on, true);
-                    if (on) {
-                        spk.pulse();
-                        if (tiles.speaker) tiles.speaker.pulse();
-                    }
-                });
-                detailCont.add_child(switchRow('audio-volume-high-symbolic', 'mac-chip-purple', tr('output', 'Output'), out, spk));
-                detailCont.add_child(sep());
-                detailCont.add_child(settingsRow('gnome-control-center sound', 'Sound Settings…', 'mac-chip-purple'));
-            });
-            else if (kind === 'display') skeletonSimple(tr('display', 'Display'), () => {
+            else if (kind === 'sound') skeletonSound();
+            else if (kind === 'display') skeletonSimple(tr('display', 'Pantalla'), () => {
                 const nightOn = !!(ext._colorSettings && ext._colorSettings.get_boolean('night-light-enabled'));
                 // The sun sets (and the moon rises) when night light is enabled.
                 const sun = makeGlyph('sun', 16, h, 'mac-panel-icon');
@@ -3488,11 +3570,11 @@ export function crea(ext, h) {
                     syncTile('sun', true, on);
                     syncMainTiles();
                 });
-                detailCont.add_child(switchRow('weather-clear-night-symbolic', 'mac-chip-orange', tr('night', 'Night Shift'), night, sun));
+                detailCont.add_child(switchRow('weather-clear-night-symbolic', 'mac-chip-orange', tr('night', 'Modo nocturno'), night, sun));
                 detailCont.add_child(sep());
-                detailCont.add_child(settingsRow('gnome-control-center display', 'Display Settings…', 'mac-chip-orange'));
+                detailCont.add_child(settingsRow('gnome-control-center display', tr('displaySettings', 'Ajustes de pantalla…'), 'mac-chip-orange'));
             });
-            else if (kind === 'focus') skeletonSimple(tr('dnd', 'Focus'), () => {
+            else if (kind === 'focus') skeletonSimple(tr('focus', 'Concentración'), () => {
                 const dndOn = !!(ext._notifSettings && !ext._notifSettings.get_boolean('show-banners'));
                 // The moon tips over when Do Not Disturb is switched on.
                 const moong = makeGlyph('moon', 16, h, 'mac-panel-icon');
@@ -3503,9 +3585,19 @@ export function crea(ext, h) {
                     syncTile('moon', true, on);
                     syncMainTiles();
                 });
-                detailCont.add_child(switchRow('notifications-disabled-symbolic', 'mac-chip-purple', tr('dndShort', 'Do Not Disturb'), sw, moong));
+                detailCont.add_child(switchRow('notifications-disabled-symbolic', 'mac-chip-purple', tr('dndShort', 'No molestar'), sw, moong));
                 detailCont.add_child(sep());
-                detailCont.add_child(settingsRow('gnome-control-center notifications', 'Notifications Settings…', 'mac-chip-purple'));
+                detailCont.add_child(settingsRow('gnome-control-center notifications', tr('notifSettings', 'Ajustes de notificaciones…'), 'mac-chip-purple'));
+            });
+            else if (kind === 'ethernet') skeletonSimple('Ethernet', () => {
+                const isConnected = !!(ext._ethernet && ext._ethernet._bubble && ext._ethernet._bubble.has_style_pseudo_class('checked'));
+                const ifaceLabel = (ext._ethernet && ext._ethernet._sub && ext._ethernet._sub.text) ? ext._ethernet._sub.text : 'Ethernet';
+                const sw = mkSwitch(isConnected, () => {
+                    ext._toggleEthernet();
+                });
+                detailCont.add_child(switchRow('network-wired-symbolic', 'mac-chip-blue', isConnected ? `Connected (${ifaceLabel})` : 'Wired Ethernet', sw));
+                detailCont.add_child(sep());
+                detailCont.add_child(settingsRow('gnome-control-center network', tr('netSettings', 'Network Settings…'), 'mac-chip-blue'));
             });
             else { resetMainInstant(); return false; }
 
@@ -3689,11 +3781,11 @@ export function crea(ext, h) {
         let tries = 0;
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
             let trovati = 0;
-            for (const s of [ext._display?.slider, ext._sound?.slider])
+            for (const s of [ext._display?.slider, ext._sound?.slider, ext._mic?.slider])
                 if (s) { trovati++; attaccaGlide(s); }
             // The sliders are built synchronously, so two passes are plenty;
             // keep polling a while for slow machines, then give up quietly.
-            return (trovati >= 2 || ++tries > 25) ? GLib.SOURCE_REMOVE : GLib.SOURCE_CONTINUE;
+            return (trovati >= 3 || ++tries > 25) ? GLib.SOURCE_REMOVE : GLib.SOURCE_CONTINUE;
         });
     }
 
