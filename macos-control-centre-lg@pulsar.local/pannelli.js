@@ -7,6 +7,7 @@ import Cairo from 'gi://cairo';
 import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {jiggle} from './jiggle.js';
 
@@ -183,25 +184,19 @@ function mkRow(iconName, label, right, chipClass, glyph) {
  * (St.Switch does not exist in this GNOME 50 build, so we build it by hand.) */
 const SWITCH_W = 40, SWITCH_KNOB = 18, SWITCH_PAD = 2;
 function mkSwitch(on, onChange) {
+    /* The shell's own switch (the one the theme restyles for every popup menu),
+     * not a hand-drawn track. It is a plain actor, so a toggle button around it
+     * brings the click and the `checked` state the callers already use. */
     const track = new St.Button({
-        toggle_mode: true, checked: !!on, style_class: 'mac-switch',
+        toggle_mode: true, checked: !!on, style_class: 'mac-switch-native',
         x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER, can_focus: true,
     });
-    const knob = new St.Widget({
-        style_class: 'mac-switch-knob', y: SWITCH_PAD,
-        x: on ? (SWITCH_W - SWITCH_KNOB - SWITCH_PAD) : SWITCH_PAD,
-    });
-    track.add_child(knob);
-    const place = (animate) => {
-        const tx = track.checked ? (SWITCH_W - SWITCH_KNOB - SWITCH_PAD) : SWITCH_PAD;
-        if (animate) knob.ease({x: tx, duration: 160, mode: EASE});
-        else knob.x = tx;
-    };
+    const native = new PopupMenu.Switch(!!on);
+    track.set_child(native);
     track.connect('notify::checked', () => {
-        place(true);
+        try { native.state = track.checked; } catch (e) {}
         try { onChange && onChange(track.checked); } catch (e) {}
     });
-    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => { place(false); return GLib.SOURCE_REMOVE; });
     return track;
 }
 
