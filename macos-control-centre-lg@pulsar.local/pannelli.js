@@ -2884,6 +2884,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             can_focus: false,
         });
         hit.set_position(0, 0);
+        hit._macAddId = id;
         hit.connect('clicked', () => addItem(id));
         cell.add_child(hit);
         previewAt.set(id, a);
@@ -3032,6 +3033,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     let pointerWatchId = 0;
     let pointerWatchFrame = false;   // the pending source is a compositor later
     let pointerWasDown = false;
+    let pendingAdd = null;           // a shelf piece pressed, not yet pulled
 
     /* One sample per DRAWN frame, on the compositor's clock, instead of a 16 ms
      * timer. The timer drifts against the frame clock: it fired twice inside
@@ -3056,7 +3058,40 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             return GLib.SOURCE_REMOVE;
         const [x, y, mods] = ptr;
         const down = !!(mods & Clutter.ModifierType.BUTTON1_MASK);
+        /* A piece of the shelf is taken by pressing it and pulling: once the
+         * pointer has moved, the block joins the grid under the pointer and
+         * carries on as an ordinary drag (a plain tap still adds it, below). */
         if (editMode && down && !pointerWasDown && !drag && !tug) {
+            let t = null;
+            try {
+                t = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE,
+                    Math.round(x), Math.round(y));
+            } catch (e) {}
+            for (let a = t; a; a = a.get_parent()) {
+                if (a._macAddId) {
+                    pendingAdd = {id: a._macAddId, x, y};
+                    break;
+                }
+            }
+        }
+        if (pendingAdd) {
+            if (!down || drag) {
+                pendingAdd = null;
+            } else if (Math.hypot(x - pendingAdd.x, y - pendingAdd.y) > 6) {
+                const {id} = pendingAdd;
+                pendingAdd = null;
+                addItem(id);
+                const pod = layoutDefs()[id]?.actor;
+                if (pod && pod._macPodId) {
+                    try {
+                        pod.remove_all_transitions();
+                        pod.opacity = 255;
+                    } catch (e) {}
+                    startDragAt(pod, x, y);
+                }
+            }
+        }
+        if (editMode && down && !pointerWasDown && !drag && !tug && !pendingAdd) {
             let target = null;
             try {
                 target = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE,
