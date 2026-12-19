@@ -924,7 +924,57 @@ export default class MacControlCentre extends Extension {
         this._removed = [];
         this._ifaceSettings = this._notifSettings = this._colorSettings = null;
         this._mixer = null;
+        this._muteHooked = false;
         this._mic = null;
+    }
+
+    /* The glyph at the left end of the sound and microphone sliders mutes and
+     * unmutes: it is dimmed (and so is the bar) while muted. It is the only
+     * way to mute from a popup pinned to the top bar, which has no other row. */
+    _wireMute(tile, which) {
+        const glyph = tile.row?.get_first_child();
+        if (!glyph)
+            return;
+        const stream = () => {
+            try {
+                this._mixer ??= Volume.getMixerControl();
+                return which === 'sink' ? this._mixer.get_default_sink() : this._mixer.get_default_source();
+            } catch (e) {
+                return null;
+            }
+        };
+        glyph.reactive = true;
+        glyph.track_hover = true;
+        glyph.connect('button-press-event', () => Clutter.EVENT_STOP);
+        glyph.connect('button-release-event', () => {
+            const st = stream();
+            if (st) {
+                st.change_is_muted(!st.is_muted);
+                this._syncMute();
+            }
+            return Clutter.EVENT_STOP;
+        });
+        tile._macMute = {glyph, stream};
+        if (!this._muteHooked) {
+            this._muteHooked = true;
+            try {
+                this._mixer ??= Volume.getMixerControl();
+                const id = this._mixer.connect('stream-changed', () => this._syncMute());
+                (this._ids ??= []).push([this._mixer, id]);
+            } catch (e) {}
+        }
+        this._syncMute();
+    }
+
+    _syncMute() {
+        for (const tile of [this._sound, this._mic]) {
+            const m = tile?._macMute;
+            if (!m)
+                continue;
+            const muted = !!m.stream()?.is_muted;
+            m.glyph.opacity = muted ? 110 : 255;
+            tile.slider.opacity = muted ? 140 : 255;
+        }
     }
 
     _applyTransparentContainer(enable) {
@@ -1133,6 +1183,8 @@ export default class MacControlCentre extends Extension {
         panel.add_child(this._display);
         panel.add_child(this._sound);
         panel.add_child(this._mic);
+        this._wireMute(this._sound, 'sink');
+        this._wireMute(this._mic, 'source');
 
         /* "Edit Controls", like the reference's bottom capsule. */
         const editRow = new St.BoxLayout({
