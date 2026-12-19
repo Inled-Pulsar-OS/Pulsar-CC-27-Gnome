@@ -922,3 +922,7 @@
 .mac-light .mac-edit-drawer-item { color: #1c1c1e; }
 .mac-light .mac-edit-drawer-item { border-color: rgba(28, 28, 30, 0.35); }
 
+
+/* Pin to the top bar (edit mode) */
+.mac-edit-pin { font-size: 12px; }
+.mac-edit-pinned { background-color: #0a84ff; color: white; }

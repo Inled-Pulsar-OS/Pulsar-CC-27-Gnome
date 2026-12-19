@@ -2267,6 +2267,33 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     /* Drop a block on a cell. If that cell is taken, the nearest free one is
      * used: the block lands where the hand left it instead of jumping to a
      * computed packing slot, and nothing else moves. */
+    /* Controls that can live in the top bar as an icon of their own
+     * (pulsar-menu-bar builds them); the list is `bar-controls` of the widgets
+     * settings. */
+    const BAR_PINNABLE = ['sound', 'mic', 'display', 'dark', 'night', 'focus'];
+    let barSettings;
+    function barStore() {
+        if (barSettings !== undefined)
+            return barSettings;
+        try {
+            const schema = Gio.SettingsSchemaSource.get_default()
+                .lookup('org.gnome.shell.extensions.liquidglass-widgets', true);
+            barSettings = schema && schema.has_key('bar-controls')
+                ? new Gio.Settings({settings_schema: schema}) : null;
+        } catch (e) { barSettings = null; }
+        return barSettings;
+    }
+    function barControls() {
+        try { return barStore()?.get_strv('bar-controls') ?? []; } catch (e) { return []; }
+    }
+    function toggleBarControl(id) {
+        const s = barStore();
+        if (!s)
+            return;
+        const cur = barControls();
+        s.set_strv('bar-controls', cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]);
+    }
+
     function editOverlay(id, def) {
         const g = geometry.get(id) || {w: 70, h: 70};
         const ov = new St.Widget({
@@ -2285,6 +2312,28 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         // never sees the press either.
         del.connect('button-press-event', () => { removeItem(id); return Clutter.EVENT_STOP; });
         ov.add_child(del);
+        /* Pin: the same control as its own icon in the top bar. Only the ones
+         * the bar knows how to build get the button. */
+        if (BAR_PINNABLE.includes(id)) {
+            const pinned = barControls().includes(id);
+            const pin = new St.Button({
+                label: pinned ? '✓' : '⌅',
+                style_class: 'mac-edit-badge mac-edit-pin' + (pinned ? ' mac-edit-pinned' : ''),
+                can_focus: false,
+                reactive: true,
+            });
+            pin.set_position(Math.max(0, g.w - 24), 4);
+            pin.connect('button-press-event', () => {
+                toggleBarControl(id);
+                pin.label = barControls().includes(id) ? '✓' : '⌅';
+                if (barControls().includes(id))
+                    pin.add_style_class_name('mac-edit-pinned');
+                else
+                    pin.remove_style_class_name('mac-edit-pinned');
+                return Clutter.EVENT_STOP;
+            });
+            ov.add_child(pin);
+        }
         if (def.kind === 'toggle') {
             const rz = new St.Button({
                 label: '⇥',
