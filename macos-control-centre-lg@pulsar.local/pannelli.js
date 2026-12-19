@@ -4384,7 +4384,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             }
             a.set_position(0, 0);
             into.set_child ? into.set_child(a) : into.add_child(a);
-            return true;
+            return def.kind;
         } catch (e) { fail(e, 'take control'); return false; }
     }
 
