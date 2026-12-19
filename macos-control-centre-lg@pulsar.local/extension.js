@@ -1181,6 +1181,16 @@ export default class MacControlCentre extends Extension {
                 console.warn(`macos-cc: volume: ${e}`);
             }
         });
+        /* The sound GNOME plays when the volume is changed with the pointer: once
+         * the slider is let go (the stock volume slider does the same). */
+        this._sound.slider.connect('drag-end', () => {
+            if (this._building)
+                return;
+            try {
+                global.display.get_sound_player().play_from_theme(
+                    'audio-volume-change', 'Volume changed', null);
+            } catch (e) {}
+        });
         this._mic.slider.connect('notify::value', () => {
             if (this._building)
                 return;

@@ -4392,6 +4392,10 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     /* A control lent to somebody else (a top-bar popup): the very same actor,
      * shaped like it is in the panel, goes into `into`; giving it back lets the
      * grid take it again. Nothing about the control is rebuilt. */
+    /* Controls lent to a bar popup, by id: re-laying the grid out (when one is
+     * given back) must not pull the others out of their popups. */
+    const lentTo = new Map();
+
     function takeControl(id, into) {
         const def = layoutDefs()[id];
         const a = def && def.actor;
@@ -4419,6 +4423,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             }
             a.set_position(0, 0);
             into.set_child ? into.set_child(a) : into.add_child(a);
+            lentTo.set(id, into);
             return def.kind;
         } catch (e) { fail(e, 'take control'); return false; }
     }
@@ -4427,8 +4432,14 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         const def = layoutDefs()[id];
         const a = def && def.actor;
         try {
+            lentTo.delete(id);
             a?.get_parent()?.remove_child(a);
             applyGrid(false);
+            for (const [other, into] of lentTo) {
+                const oa = layoutDefs()[other]?.actor;
+                if (oa && oa.get_parent() !== into)
+                    takeControl(other, into);
+            }
         } catch (e) { fail(e, 'return control'); }
     }
 
