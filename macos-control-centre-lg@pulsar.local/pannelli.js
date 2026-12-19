@@ -4354,7 +4354,50 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         return GLib.SOURCE_REMOVE;
     });
 
-    const api = {open, close, destroy, back};
+    /* A control lent to somebody else (a top-bar popup): the very same actor,
+     * shaped like it is in the panel, goes into `into`; giving it back lets the
+     * grid take it again. Nothing about the control is rebuilt. */
+    function takeControl(id, into) {
+        const def = layoutDefs()[id];
+        const a = def && def.actor;
+        if (!a || !into)
+            return false;
+        try {
+            a.remove_all_transitions();
+            a.get_parent()?.remove_child(a);
+            a._macPodId = null;
+            a.translation_x = 0;
+            a.translation_y = 0;
+            a.scale_x = 1;
+            a.scale_y = 1;
+            a.opacity = 255;
+            if (def.kind === 'toggle') {
+                fitToggle(a, 2, false);
+            } else if (def.kind === 'circle') {
+                a.set_size(CELL_W, CELL_W);
+                a.shape?.set_size(CELL_W, CELL_W);
+                a.button?.set_size(CELL_W, CELL_W);
+            } else if (def.kind === 'slider') {
+                const w = spanW(GRID_COLS);
+                a.set_size(w, SLIDER_H);
+                a.shape?.set_size(w, SLIDER_H);
+            }
+            a.set_position(0, 0);
+            into.set_child ? into.set_child(a) : into.add_child(a);
+            return true;
+        } catch (e) { fail(e, 'take control'); return false; }
+    }
+
+    function returnControl(id) {
+        const def = layoutDefs()[id];
+        const a = def && def.actor;
+        try {
+            a?.get_parent()?.remove_child(a);
+            applyGrid(false);
+        } catch (e) { fail(e, 'return control'); }
+    }
+
+    const api = {open, close, destroy, back, takeControl, returnControl};
     // `anchor` is a private closure variable. The shell caches extension.js, so
     // an older build can still be running until the next login; that build sets
     // the anchor through `ext._pan._anchor = <tile>` and then calls open(). Expose
