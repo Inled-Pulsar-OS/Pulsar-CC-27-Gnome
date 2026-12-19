@@ -2317,15 +2317,14 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         if (BAR_PINNABLE.includes(id)) {
             const pinned = barControls().includes(id);
             const pin = new St.Button({
-                label: pinned ? '✓' : '⌅',
                 style_class: 'mac-edit-badge mac-edit-pin' + (pinned ? ' mac-edit-pinned' : ''),
                 can_focus: false,
                 reactive: true,
+                child: new St.Icon({icon_name: 'view-pin-symbolic', icon_size: 12}),
             });
             pin.set_position(Math.max(0, g.w - 24), 4);
             pin.connect('button-press-event', () => {
                 toggleBarControl(id);
-                pin.label = barControls().includes(id) ? '✓' : '⌅';
                 if (barControls().includes(id))
                     pin.add_style_class_name('mac-edit-pinned');
                 else
