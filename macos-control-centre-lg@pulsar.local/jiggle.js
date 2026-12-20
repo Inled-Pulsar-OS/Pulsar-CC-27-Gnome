@@ -11,6 +11,7 @@
  * while nothing moves and it is in step with the panel's own animation.
  */
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 
 const TAU = Math.PI * 2;
@@ -40,6 +41,21 @@ function advance(ctrl, dt, alpha, omegaD, omega2) {
     }
 }
 
+// gjs answers GObject.Object.prototype.toString from the JS wrapper, so it can
+// report a disposed actor without touching the C object. Reading any property
+// of a disposed actor logs a critical (and is what flooded the journal).
+const _gobjectToString = GObject.Object.prototype.toString;
+function alive(actor) {
+    if (!actor)
+        return false;
+    try {
+        const desc = _gobjectToString.call(actor);
+        return !(desc.includes('(DISPOSED)') || desc.includes('(FINALIZED)'));
+    } catch (e) {
+        return false;
+    }
+}
+
 function stop(ctrl) {
     if (!ctrl)
         return;
@@ -49,6 +65,8 @@ function stop(ctrl) {
         } catch (e) { /* the compositor is going away */ }
         ctrl.id = 0;
     }
+    if (!alive(ctrl.actor))
+        return;
     try {
         ctrl.actor.scale_x = 1;
         ctrl.actor.scale_y = 1;
@@ -72,7 +90,7 @@ function stop(ctrl) {
  * @returns {object|null} the running controller, or null when nothing ran
  */
 export function jiggle(actor, opts = {}) {
-    if (!actor)
+    if (!alive(actor))
         return null;
 
     const amp = opts.amp ?? 0.018;
@@ -115,7 +133,8 @@ export function jiggle(actor, opts = {}) {
 
     const tick = () => {
         ctrl.id = 0;
-        if (ctrl.actor._jellyJiggle !== ctrl)
+        // The actor can die between two frames (the panel closes mid-wobble).
+        if (!alive(ctrl.actor) || ctrl.actor._jellyJiggle !== ctrl)
             return GLib.SOURCE_REMOVE;
 
         const nowUs = GLib.get_monotonic_time();
@@ -147,5 +166,7 @@ export function jiggle(actor, opts = {}) {
 
 /** Cancels a running wobble and leaves the actor at scale 1. */
 export function stopJiggle(actor) {
-    stop(actor?._jellyJiggle);
+    if (!alive(actor))
+        return;
+    stop(actor._jellyJiggle);
 }
