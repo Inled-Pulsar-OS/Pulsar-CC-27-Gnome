@@ -887,7 +887,19 @@ export default class MacControlCentre extends Extension {
                         return;
                     this._refresh();
                 });
+                const pending = this._pendingPanel;
+                this._pendingPanel = null;
+                if (pending) {
+                    // After the entrance has laid the panel out.
+                    const openGen = this._openGen;
+                    later(260, () => {
+                        if (this._openGen !== openGen || !this._qs?.menu?.isOpen)
+                            return;
+                        this._pan?.open(pending[0], pending[1]);
+                    });
+                }
             } else {
+                this._pendingPanel = null;
                 this._pan?.close();
             }
         })]);
@@ -997,6 +1009,17 @@ export default class MacControlCentre extends Extension {
      * of the individual widgets, which is what MacOS does. */
 
     _openPanel(kind, anchor) {
+        /* Asked while the Control Center is closed (the sound input/output
+         * button of a top-bar popup): its detail view cannot be laid out until
+         * the menu is on screen, so it was built against a menu that had never
+         * been allocated and never showed, until the Control Center had been
+         * opened once. Remember the request; the menu's open handler runs it
+         * as soon as the panel is up. */
+        if (this._pan && this._qs?.menu && !this._qs.menu.isOpen) {
+            this._pendingPanel = [kind, anchor];
+            return true;
+        }
+        this._pendingPanel = null;
         if (this._pan?.open(kind, anchor))
             return true;
         const fallback = {
