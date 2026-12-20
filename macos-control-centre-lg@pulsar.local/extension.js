@@ -887,16 +887,60 @@ export default class MacControlCentre extends Extension {
                         return;
                     this._refresh();
                 });
+                const dbgWhy = this._pendingPanel ? 'pending-open' : 'normal-open';
+                later(700, () => {
+                    try {
+                        const info = a => {
+                            const [x, y] = a.get_transformed_position();
+                            const [tw, th] = a.get_transformed_size();
+                            return `${a.constructor?.name}.${a.style_class ?? ''} vis=${a.visible} map=${a.mapped} op=${a.opacity} sc=${a.scale_x.toFixed(2)}x${a.scale_y.toFixed(2)} tr=${a.translation_x.toFixed(0)},${a.translation_y.toFixed(0)} pos=${x.toFixed(0)},${y.toFixed(0)} size=${a.width}x${a.height} tsize=${tw.toFixed(0)}x${th.toFixed(0)}`;
+                        };
+                        console.log(`[macos-cc-debug] ${dbgWhy}: menu.isOpen=${this._qs?.menu?.isOpen}`);
+                        for (let a = this._panel, n = 0; a && n < 12; a = a.get_parent(), n++)
+                            console.log(`[macos-cc-debug]   up${n} ${info(a)}`);
+                        for (const c of this._panel?.get_children() ?? [])
+                            console.log(`[macos-cc-debug]   kid ${info(c)}`);
+                    } catch (e) { console.log(`[macos-cc-debug] dump failed: ${e}`); }
+                });
                 const pending = this._pendingPanel;
                 this._pendingPanel = null;
                 if (pending) {
-                    // After the entrance has laid the panel out.
+                    /* Opened from a bar popup before the Control Center has ever
+                     * been shown, the menu's first layout leaves its box pointer
+                     * at the screen's corner (0,0) instead of under the icon, so
+                     * the menu is "open" but off screen. Opening it a second time
+                     * lays it out properly (that is what clicking the icon once
+                     * did). So: wait for the entrance, check where the menu really
+                     * is, re-open it if it is not under its icon, and only then
+                     * show the requested view. */
                     const openGen = this._openGen;
-                    later(260, () => {
+                    const misplaced = () => {
+                        try {
+                            const m = this._qs.menu;
+                            const [bx] = m._boxPointer.get_transformed_position();
+                            const [sx] = m.sourceActor.get_transformed_position();
+                            return Math.abs(bx - sx) > 400;
+                        } catch (e) {
+                            return false;
+                        }
+                    };
+                    const attempt = (tries) => {
                         if (this._openGen !== openGen || !this._qs?.menu?.isOpen)
                             return;
-                        this._pan?.open(pending[0], pending[1]);
-                    });
+                        if (tries > 0 && misplaced()) {
+                            console.log(`[macos-cc-debug] menu off its icon, re-opening (${tries} left)`);
+                            const m = this._qs.menu;
+                            m.close(false);
+                            later(60, () => {
+                                this._pendingPanel = [pending[0], pending[1], tries - 1];
+                                m.open(false);
+                            });
+                            return;
+                        }
+                        const ok = this._pan?.open(pending[0], pending[1]);
+                        console.log(`[macos-cc-debug] deferred open(${pending[0]}) -> ${ok}, misplaced=${misplaced()}`);
+                    };
+                    later(260, () => attempt(pending[2] ?? 2));
                 }
             } else {
                 this._pendingPanel = null;
@@ -1017,6 +1061,7 @@ export default class MacControlCentre extends Extension {
          * as soon as the panel is up. */
         if (this._pan && this._qs?.menu && !this._qs.menu.isOpen) {
             this._pendingPanel = [kind, anchor];
+            console.log(`[macos-cc-debug] open(${kind}) deferred: menu closed`);
             return true;
         }
         this._pendingPanel = null;
