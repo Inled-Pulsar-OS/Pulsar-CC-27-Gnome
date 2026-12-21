@@ -16,12 +16,22 @@ import Clutter from 'gi://Clutter';
 
 import {
     _, dbusCall, dbusPropGet, nameHasOwner, nameActivatable, subscribe, mkButton, mkLabel,
-    clearBox, alive,
+    clearBox, alive, ownShell, anyPressed, mkRefreshButton,
 } from './flyCommon.js';
 
 const BUS = 'org.pulsaros.FlyPlay';
 const PATH = '/org/pulsaros/FlyPlay';
 const IFACE = 'org.pulsaros.FlyPlay';
+
+/* The name the Settings app (and anyone else) calls to open this page. */
+const SHELL_BUS = 'org.pulsaros.FlyPlay.Shell';
+const SHELL_PATH = '/org/pulsaros/FlyPlay/Shell';
+const SHELL_XML = `
+<node>
+  <interface name="${SHELL_BUS}">
+    <method name="Open"/>
+  </interface>
+</node>`;
 
 /* D-Bus errors that mean "there is no such service" (not installed, or it
  * died on start), as opposed to a failing call to a service that is there. */
@@ -42,6 +52,8 @@ export class FlyPlayWidget {
         this._message = '';
         this._devices = [];
         this._lastId = '';                // for the disc: start again where we were
+        this._scan = {since: 0, spin: null};   // the rescan spinner, shared by page rebuilds
+        this._unownShell = ownShell(SHELL_BUS, SHELL_PATH, SHELL_XML, {Open: () => this._showPage()});
         this._unsubs = [
             subscribe(BUS, IFACE, 'StateChanged', PATH, (p) => {
                 const [state, dev, msg] = p.deepUnpack();
@@ -72,6 +84,12 @@ export class FlyPlayWidget {
         for (const u of this._unsubs)
             u();
         this._unsubs = [];
+        this._unownShell?.();
+        this._unownShell = null;
+        if (this._renderTimer) {
+            GLib.source_remove(this._renderTimer);
+            this._renderTimer = 0;
+        }
         this._tile = null;
         this._view = null;
     }
@@ -138,6 +156,28 @@ export class FlyPlayWidget {
         return this._ext._openPanel('flyplay', this._tile);
     }
 
+    /* Opens the Control Center straight on the FlyPlay page (what the Settings
+     * app asks for through org.pulsaros.FlyPlay.Shell.Open). */
+    _showPage() {
+        const menu = this._ext._qs?.menu;
+        if (!menu)
+            return;
+        if (menu.isOpen && this._view?.visible())
+            return;                      // already there: do not toggle it shut
+        // _openPanel defers the page until the menu is on screen.
+        this._ext._openPanel('flyplay', this._tile);
+        if (!menu.isOpen)
+            menu.open(false);
+    }
+
+    /* Rescan: the backend answers at once, the devices trickle in afterwards, so
+     * the spinner runs a little past the call. */
+    _rescan() {
+        return this._call('Rescan').then(() => this._loadDevices())
+            .then(() => new Promise(r => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2500, () => { r(); return GLib.SOURCE_REMOVE; })))
+            .catch(() => {});
+    }
+
     /* ---------- backend calls ---------- */
     _call(method, params = null) {
         return dbusCall(BUS, PATH, IFACE, method, params, 20000).then((v) => {
@@ -192,12 +232,28 @@ export class FlyPlayWidget {
         ctx.box.add_child(box);
 
         const view = {
+            visible() {
+                return alive(box) && box.mapped;
+            },
             render() {
                 if (!alive(box))
                     return;
+                // Never rebuild between the press and the release of a click.
+                if (anyPressed(box)) {
+                    if (!self._renderTimer)
+                        self._renderTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+                            self._renderTimer = 0;
+                            view.render();
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    return;
+                }
                 clearBox(box);
                 box.add_child(ctx.backRow());
-                box.add_child(ctx.headerRow(_('FlyPlay'), null));
+                const rescan = mkRefreshButton(() => self._rescan(), {
+                    minMs: 1200, state: self._scan, onDone: () => view.render(),
+                });
+                box.add_child(ctx.headerRow(_('FlyPlay'), null, rescan));
 
                 if (self._available === false) {
                     box.add_child(ctx.infoRow(_('FlyPlay is not installed')));
@@ -238,12 +294,6 @@ export class FlyPlayWidget {
                 box.add_child(ctx.sep());
                 if (self._busy())
                     box.add_child(mkButton(_('Stop Casting'), () => self.stop(), 'primary'));
-                const again = new St.Button({style_class: 'mac-panel-item', x_expand: true, can_focus: true,
-                    child: ctx.mkRow('view-refresh-symbolic', _('Search again'), null, 'mac-chip-gray')});
-                again.connect('clicked', () => {
-                    self._call('Rescan').then(() => self._loadDevices()).catch(() => {});
-                });
-                box.add_child(again);
             },
         };
 

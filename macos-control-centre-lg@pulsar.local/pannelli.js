@@ -10,6 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {jiggle} from './jiggle.js';
+import {alive as isAlive, mkRefreshButton} from './flyCommon.js';
 
 const NONE = Gio.DBusCallFlags.NONE;
 const EASE = Clutter.AnimationMode.EASE_OUT_QUAD;
@@ -180,24 +181,107 @@ function mkRow(iconName, label, right, chipClass, glyph) {
     return row;
 }
 
-/* macOS-style switch: a pill track plus a knob child that slides on toggle.
- * (St.Switch does not exist in this GNOME 50 build, so we build it by hand.) */
-const SWITCH_W = 40, SWITCH_KNOB = 18, SWITCH_PAD = 2;
+/* macOS-Tahoe switch, ONE implementation for every page (Wi-Fi, Bluetooth,
+ * Night shift, DND, FlyDrop, ...).
+ *
+ * Why it is drawn with Cairo: St.Switch does not exist in this GNOME 50 build,
+ * the shell's PopupMenu.Switch paints from theme assets the glass pods wipe (it
+ * showed up as a faint shadow only), and a CSS-painted track/knob does not
+ * survive either: Liquid Glass writes `background-color: transparent !important`
+ * inline on every St.Widget of a pod, and with that St paints any background
+ * gradient as a ramp from transparent (top) to the colour (bottom). A
+ * St.DrawingArea has no CSS background, so nothing can touch it.
+ *
+ * A toggle St.Button (the hit area, owns `checked` / `clicked`) around a pill
+ * track holding a green "on" fill (cross-faded by opacity) and a white knob
+ * that slides by translation_x: paint-only animation (no re-layout), 180 ms
+ * ease-out. Colours follow the CC's light / dark style (.mac-light). */
+const SWITCH_W = 40, SWITCH_H = 22, SWITCH_KNOB = 18, SWITCH_PAD = 2;
+const SWITCH_TRAVEL = SWITCH_W - SWITCH_KNOB - 2 * SWITCH_PAD;
+const SWITCH_SHADOW = 3;     // room under the knob for its shadow
+function switchLight(actor) {
+    for (let a = actor; a; a = a.get_parent()) {
+        try { if (a.has_style_class_name && a.has_style_class_name('mac-light')) return true; } catch (e) {}
+    }
+    return false;
+}
+function pillPath(cr, w, h) {
+    const r = h / 2;
+    cr.newPath();
+    cr.arc(r, r, r, Math.PI / 2, Math.PI * 1.5);
+    cr.arc(w - r, r, r, -Math.PI / 2, Math.PI / 2);
+    cr.closePath();
+}
+function switchArea(w, h, draw) {
+    const area = new St.DrawingArea({width: w, height: h, reactive: false});
+    area.connect('repaint', () => {
+        const cr = area.get_context();
+        try { draw(cr, area); } finally { cr.$dispose(); }
+    });
+    return area;
+}
 function mkSwitch(on, onChange) {
-    /* The shell's own switch (the one the theme restyles for every popup menu),
-     * not a hand-drawn track. It is a plain actor, so a toggle button around it
-     * brings the click and the `checked` state the callers already use. */
-    const track = new St.Button({
-        toggle_mode: true, checked: !!on, style_class: 'mac-switch-native',
+    const btn = new St.Button({
+        toggle_mode: true, checked: !!on, style_class: 'mac-switch-hit',
         x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER, can_focus: true,
     });
-    const native = new PopupMenu.Switch(!!on);
-    track.set_child(native);
-    track.connect('notify::checked', () => {
-        try { native.state = track.checked; } catch (e) {}
-        try { onChange && onChange(track.checked); } catch (e) {}
+    const box = new St.Widget({style_class: 'mac-switch', layout_manager: new Clutter.FixedLayout(), reactive: false});
+    box.set_size(SWITCH_W, SWITCH_H);
+    const track = switchArea(SWITCH_W, SWITCH_H, (cr, area) => {
+        pillPath(cr, SWITCH_W, SWITCH_H);
+        if (switchLight(area)) cr.setSourceRGBA(0.45, 0.45, 0.5, 0.32);
+        else cr.setSourceRGBA(1, 1, 1, 0.30);
+        cr.fill();
     });
-    return track;
+    const fill = switchArea(SWITCH_W, SWITCH_H, (cr) => {
+        pillPath(cr, SWITCH_W, SWITCH_H);
+        cr.setSourceRGBA(0.204, 0.78, 0.349, 1);     // the system green, #34C759
+        cr.fill();
+    });
+    const knob = switchArea(SWITCH_KNOB, SWITCH_KNOB + SWITCH_SHADOW, (cr) => {
+        const c = SWITCH_KNOB / 2;
+        for (let i = 3; i >= 1; i--) {               // soft shadow: stacked translucent discs
+            cr.newPath();
+            cr.arc(c, c + 1.2, c + i * 0.55 - 0.3, 0, 2 * Math.PI);
+            cr.setSourceRGBA(0, 0, 0, 0.07);
+            cr.fill();
+        }
+        cr.newPath();
+        cr.arc(c, c, c, 0, 2 * Math.PI);
+        cr.setSourceRGBA(1, 1, 1, 1);
+        cr.fill();
+    });
+    track.set_position(0, 0);
+    fill.set_position(0, 0);
+    knob.set_position(SWITCH_PAD, SWITCH_PAD);
+    box.add_child(track);
+    box.add_child(fill);
+    box.add_child(knob);
+    btn.set_child(box);
+    let first = true;
+    const sync = () => {
+        const checked = btn.checked;
+        const tx = checked ? SWITCH_TRAVEL : 0, op = checked ? 255 : 0;
+        knob.remove_all_transitions();
+        fill.remove_all_transitions();
+        if (first || !btn.mapped) {      // initial state / not on screen: no animation
+            knob.translation_x = tx; fill.opacity = op;
+        } else {
+            knob.ease({translation_x: tx, duration: 180, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+            fill.ease({opacity: op, duration: 180, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+        }
+        first = false;
+    };
+    sync();
+    btn.connect('notify::mapped', () => { if (btn.mapped) track.queue_repaint(); });   // the style may have changed
+    btn.connect('notify::checked', () => {
+        sync();
+        try { onChange && onChange(btn.checked); } catch (e) {}
+    });
+    btn.connect('destroy', () => {
+        try { knob.remove_all_transitions(); fill.remove_all_transitions(); } catch (e) {}
+    });
+    return btn;
 }
 
 /* ==================== icon micro-animations (glyphs) ====================
@@ -534,6 +618,24 @@ function makeGlyph(kind, size, h, cls = 'mac-icon') {
 }
 
 export function crea(ext, h) {
+    /* Every timer of this instance goes through timer(): destroy() removes the
+     * pending ones and a callback that fires anyway after destroy() does nothing
+     * (the leftovers are what logged "already disposed" and survived a
+     * disable/enable cycle). */
+    let _dead = false;
+    const _srcs = new Set();
+    function timer(ms, fn) {
+        const id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+            if (_dead) { _srcs.delete(id); return GLib.SOURCE_REMOVE; }
+            let r = GLib.SOURCE_REMOVE;
+            try { r = fn(); } catch (e) { console.warn(`macos-cc: timer: ${e}`); }
+            if (r !== GLib.SOURCE_CONTINUE) { _srcs.delete(id); return GLib.SOURCE_REMOVE; }
+            return GLib.SOURCE_CONTINUE;
+        });
+        _srcs.add(id);
+        return id;
+    }
+
     let detailRoot = null;
     let detailCont = null;
     let mainKids = null;   // _panel's own children (hidden while a detail is open)
@@ -647,7 +749,7 @@ export function crea(ext, h) {
 
     function applyAccent() {
         const root = ext._panel;
-        if (!root || root.is_destroyed)
+        if (!root || !isAlive(root))
             return;
         const want = `mac-accent-${accentName()}`;
         if (accentClass === want)
@@ -886,7 +988,7 @@ export function crea(ext, h) {
     function stampTheme(light = lightTheme()) {
         try {
             const panel = ext._panel;
-            if (!panel || panel.is_destroyed)
+            if (!panel || !isAlive(panel))
                 return;
             const has = panel.has_style_class_name('mac-light');
             if (light && !has) {
@@ -1009,7 +1111,7 @@ export function crea(ext, h) {
     function startTilePoll() {
         if (tilePollId)
             return;
-        tilePollId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
+        tilePollId = timer(400, () => {
             for (const k of Object.keys(tileState))
                 syncTile(k, false);
             // The track can change while the menu is open.
@@ -2435,12 +2537,12 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
              * armed forever and every later press was swallowed. */
             /* The shape decays on its own clock: it must not depend on the hand
              * sending another event, which is what kept it stretched. */
-            drag.pullId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
+            drag.pullId = timer(16, () => {
                 if (!drag || !drag.pullId)
                     return GLib.SOURCE_REMOVE;
                 return decayPull(drag);
             });
-            drag.watchId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 15000, () => {
+            drag.watchId = timer(15000, () => {
                 if (drag && drag.watchId) {
                     drag.watchId = 0;
                     endDrag();
@@ -3164,7 +3266,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             // A shell without laters: the timer is still better than nothing.
             pointerWatchFrame = false;
             try {
-                pointerWatchId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
+                pointerWatchId = timer(16, () => {
                     pointerWatchId = 0;
                     return watchTick();
                 });
@@ -3355,7 +3457,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     }
 
     function setupEditor() {
-        if (grid)
+        if (grid || _dead)
             return;
         try {
             const panel = ext._panel;
@@ -3584,11 +3686,13 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         b.connect('clicked', () => back());
         return b;
     }
-    function headerRow(title, sw) {
+    /* `extra` (a refresh button, see mkRefreshButton) sits left of the switch. */
+    function headerRow(title, sw, extra) {
         const r = new St.BoxLayout({style_class: 'mac-panel-header', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
         const lab = new St.Label({text: String(title), style_class: 'mac-panel-title', x_expand: true});
         try { lab.clutter_text.ellipsize = Pango.EllipsizeMode.END; } catch (e) {}
         r.add_child(lab);
+        if (extra) r.add_child(extra);
         if (sw) r.add_child(sw);
         return r;
     }
@@ -3634,7 +3738,20 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             'org.freedesktop.NetworkManager', 'WirelessEnabled')
             .then((on) => { sw.checked = !!on; }).catch(() => {}).then(() => { quiet = false; });
         detailCont.add_child(backRow());
-        detailCont.add_child(headerRow('Wi-Fi', sw));
+        // Rescan: ask NetworkManager for a fresh scan, give it a moment, re-read.
+        const rescan = mkRefreshButton(async () => {
+            const wifiDev = await findWifiDev();
+            if (wifiDev) {
+                try {
+                    await dbusCall(Gio.DBus.system, 'org.freedesktop.NetworkManager', wifiDev,
+                        'org.freedesktop.NetworkManager.Device.Wireless', 'RequestScan',
+                        new GLib.Variant('(a{sv})', [{}]));
+                } catch (e) { /* throttled or unavailable: just re-read */ }
+                await delay(2500);
+            }
+            refreshList();
+        }, {minMs: 1200});
+        detailCont.add_child(headerRow('Wi-Fi', sw, rescan));
         detailCont.add_child(section(tr('networks', 'Redes')));
         detailCont.add_child(scrollList(list));
         detailCont.add_child(sep());
@@ -3665,7 +3782,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 if (on) {
                     startBtDiscovery();
                     [1500, 3500, 7000].forEach(t =>
-                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, t, () => { refreshList(); return GLib.SOURCE_REMOVE; }));
+                        timer(t, () => { refreshList(); return GLib.SOURCE_REMOVE; }));
                 } else {
                     stopBtDiscovery();
                     refreshList();
@@ -3679,7 +3796,17 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             if (on !== null && on !== undefined) sw.checked = !!on;
         }).catch(() => {}).then(() => { quiet = false; });
         detailCont.add_child(backRow());
-        detailCont.add_child(headerRow('Bluetooth', sw));
+        // Rescan: restart discovery so devices that went away drop out, then re-read.
+        const rescan = mkRefreshButton(async () => {
+            const p = await findBtAdapter();
+            if (p) {
+                try { await dbusCall(Gio.DBus.system, 'org.bluez', p, 'org.bluez.Adapter1', 'StopDiscovery'); } catch (e) {}
+                try { await dbusCall(Gio.DBus.system, 'org.bluez', p, 'org.bluez.Adapter1', 'StartDiscovery'); } catch (e) {}
+                await delay(2500);
+            }
+            refreshList();
+        }, {minMs: 1200});
+        detailCont.add_child(headerRow('Bluetooth', sw, rescan));
         detailCont.add_child(section(tr('devices', 'Dispositivos')));
         detailCont.add_child(scrollList(list));
         detailCont.add_child(sep());
@@ -3774,6 +3901,21 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         detailCont.add_child(headerRow(title, null));
         detailCont.add_child(sep());
         if (extra) extra();
+    }
+
+    async function findWifiDev() {
+        const NM = 'org.freedesktop.NetworkManager';
+        try {
+            const devs = await dbusCall(Gio.DBus.system, NM, '/org/freedesktop/NetworkManager', NM, 'GetDevices');
+            for (const p of devs?.deepUnpack()[0] || []) {
+                try {
+                    const d = (await dbusCall(Gio.DBus.system, NM, p, 'org.freedesktop.DBus.Properties', 'GetAll',
+                        new GLib.Variant('(s)', ['org.freedesktop.NetworkManager.Device'])))?.deepUnpack()[0] || {};
+                    if (pget(d, 'DeviceType') === 2) return p;
+                } catch (e) {}
+            }
+        } catch (e) {}
+        return null;
     }
 
     async function populateWifi(list, myGen, animate) {
@@ -3874,7 +4016,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                         .then(() => {
                             syncMainTiles();
                             // Reflect the new "Connected/Paired" state in the list.
-                            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1500, () => {
+                            timer(1500, () => {
                                 if (gen === myGen) populateBluetooth(list, myGen, false).catch(() => {});
                                 return GLib.SOURCE_REMOVE;
                             });
@@ -3926,7 +4068,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         if (!animate) { put(); return; }
         const d = Math.min(i * ROW_STEP, ROW_MAX_WAIT);
         if (d <= 0) { put(); return; }
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, d, () => { put(); return GLib.SOURCE_REMOVE; });
+        timer(d, () => { put(); return GLib.SOURCE_REMOVE; });
     }
 
     // Wi-Fi can find a dozen networks and Bluetooth a house full of devices: put
@@ -4101,7 +4243,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                  * page that fails must not take the Control Center with it. */
                 try {
                     pages[kind]({
-                        box: detailCont, mkRow, mkSwitch, backRow, headerRow, sep, section,
+                        box: detailCont, mkRow, mkSwitch, backRow, headerRow, sep, section, mkRefreshButton,
                         infoRow, scrollList, back, tr,
                         closeMenu: () => { try { ext._qs.menu.close(); } catch (e) {} },
                     });
@@ -4121,7 +4263,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             // motion. Bluetooth starts scanning right away so devices keep coming.
             if (kind === 'bluetooth') startBtDiscovery();
             swapIn(null);
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 140, () => {
+            timer(140, () => {
                 if (gen !== myGen) return GLib.SOURCE_REMOVE;
                 if (kind === 'wifi') {
                     populateWifi(list, myGen, true).catch(e => fail(e, 'wifi'));
@@ -4131,7 +4273,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                     // list a few times instead of waiting a single long beat —
                     // otherwise the panel sat on "No Bluetooth devices".
                     for (const t of [1500, 3000, 6000, 10000]) {
-                        GLib.timeout_add(GLib.PRIORITY_DEFAULT, t, () => {
+                        timer(t, () => {
                             if (gen === myGen && currentKind === 'bluetooth' && detailRoot && detailRoot.visible)
                                 populateBluetooth(list, myGen, false).catch(() => {});
                             return GLib.SOURCE_REMOVE;
@@ -4216,10 +4358,17 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         togGLassen(true);
         for (const k of (refreshMainKids() || [])) { try { k.show(); } catch (e) {} }
         try { anchor = null; } catch (e) {}
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60, () => { closing = false; return GLib.SOURCE_REMOVE; });
+        timer(60, () => { closing = false; return GLib.SOURCE_REMOVE; });
     }
 
     function destroy() {
+        _dead = true;
+        const ctx = GLib.MainContext.default();
+        for (const id of _srcs) {
+            // only the ones still pending: some were removed by their owner already
+            try { if (ctx.find_source_by_id(id)) GLib.source_remove(id); } catch (e) {}
+        }
+        _srcs.clear();
         gen++;
         endTug();
         stopPointerWatch();
@@ -4281,7 +4430,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             mine = false;
             if (gid) GLib.source_remove(gid);
             const t0 = GLib.get_monotonic_time() / 1000, DUR = 200;
-            gid = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, () => {
+            gid = timer(16, () => {
                 gid = 0;
                 if (dragging)
                     return GLib.SOURCE_REMOVE;
@@ -4300,7 +4449,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         if (ext._hasGlide)
             return;
         let tries = 0;
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
+        timer(200, () => {
             let trovati = 0;
             for (const s of [ext._display?.slider, ext._sound?.slider, ext._mic?.slider])
                 if (s) { trovati++; attaccaGlide(s); }
@@ -4387,7 +4536,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             if (on) {
                 if (glassTagged)
                     for (const w of glassTagged) {
-                        try { if (!w.is_destroyed && !w.has_style_class_name('quick-toggle')) w.add_style_class_name('quick-toggle'); } catch (e) {}
+                        try { if (isAlive(w) && !w.has_style_class_name('quick-toggle')) w.add_style_class_name('quick-toggle'); } catch (e) {}
                     }
                 glassTagged = null;
                 return;
@@ -4412,15 +4561,12 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         } catch (e) { fail(e, 'togGLassen'); }
     }
     let vetroTick = 0;
-    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+    timer(120, () => {
         try {
             // Be patient: _panel exists a moment after crea(); give up only
             // once the instance this ticker belongs to is gone for sure.
             if (ext._panel) {
-                const gone = typeof ext._panel.is_destroyed === 'function'
-                    ? ext._panel.is_destroyed()
-                    : ext._panel.is_destroyed === true;
-                if (gone)
+                if (!isAlive(ext._panel))
                     return GLib.SOURCE_REMOVE;
             } else if (++vetroTick > 60) {
                 return GLib.SOURCE_REMOVE;
@@ -4436,6 +4582,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     // decorate them once the panel exists (this idle callback runs when
     // enable() has finished).
     GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        if (_dead) return GLib.SOURCE_REMOVE;
         stampTheme();
         decorateTiles();
         installaGlide();

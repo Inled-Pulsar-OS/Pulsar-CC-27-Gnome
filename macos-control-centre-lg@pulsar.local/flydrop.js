@@ -22,7 +22,7 @@ import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 import {
     _, ngettext, dbusCall, nameHasOwner, subscribe, mkButton, mkLabel, mkCard,
-    clearBox, alive,
+    clearBox, alive, ownShell, anyPressed, mkRefreshButton,
 } from './flyCommon.js';
 
 const BUS = 'es.pulsaros.FlyDrop';
@@ -119,8 +119,10 @@ export class FlyDropWidget {
         this._notes = new Map();          // session id -> notification
         this._source = null;
         this._tile = null;
-        this._ownId = 0;
+        this._unownShell = null;
         this._refreshTimer = 0;
+        this._regrab = null;              // the grab taken back after a file chooser
+        this._scan = {since: 0, spin: null};   // the rescan spinner, shared by page rebuilds
 
         this._unsubs.push(
             subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
@@ -151,9 +153,8 @@ export class FlyDropWidget {
         );
 
         // The name the daemon calls to open the page.
-        this._ownId = Gio.bus_own_name(Gio.BusType.SESSION, SHELL_BUS,
-            Gio.BusNameOwnerFlags.NONE,
-            (conn) => this._export(conn), null, null);
+        this._unownShell = ownShell(SHELL_BUS, SHELL_PATH, SHELL_XML,
+            {Open: (page, paths, text) => this._open(page, paths, text)});
 
         nameHasOwner(BUS).then((on) => {
             this._online = on;
@@ -167,13 +168,16 @@ export class FlyDropWidget {
         for (const u of this._unsubs)
             u();
         this._unsubs = [];
-        if (this._exported) {
-            try { this._exported.unexport(); } catch (e) { /* already gone */ }
-            this._exported = null;
+        this._unownShell?.();
+        this._unownShell = null;
+        this._dropRegrab();
+        if (this._devTimer) {
+            GLib.source_remove(this._devTimer);
+            this._devTimer = 0;
         }
-        if (this._ownId) {
-            Gio.bus_unown_name(this._ownId);
-            this._ownId = 0;
+        if (this._renderTimer) {
+            GLib.source_remove(this._renderTimer);
+            this._renderTimer = 0;
         }
         if (this._refreshTimer) {
             GLib.source_remove(this._refreshTimer);
@@ -191,18 +195,7 @@ export class FlyDropWidget {
         this._view = null;
     }
 
-    /* ---------- the exported object ---------- */
-    _export(conn) {
-        try {
-            this._exported = Gio.DBusExportedObject.wrapJSObject(SHELL_XML, {
-                Open: (page, paths, text) => this._open(page, paths, text),
-            });
-            this._exported.export(conn, SHELL_PATH);
-        } catch (e) {
-            console.warn(`macos-cc: FlyDrop shell object not exported: ${e}`);
-        }
-    }
-
+    /* ---------- the exported object (es.pulsaros.FlyDrop.Shell, see ownShell) ---------- */
     _open(page, paths, text) {
         if (paths?.length)
             this._pendingFiles = paths.slice();
@@ -278,9 +271,12 @@ export class FlyDropWidget {
 
     _loadConfig() {
         return dbusCall(BUS, PATH, IFACE, 'GetConfig').then((v) => {
-            this._cfg = JSON.parse(v.deepUnpack()[0]);
+            const cfg = JSON.parse(v.deepUnpack()[0]);
+            const same = JSON.stringify(cfg) === JSON.stringify(this._cfg);
+            this._cfg = cfg;
             this._syncTile();
-            this._view?.render({keepSettings: true});
+            if (!same)
+                this._view?.render({keepSettings: true});
         }).catch(() => {});
     }
 
@@ -298,9 +294,22 @@ export class FlyDropWidget {
         return dbusCall(BUS, PATH, IFACE, 'GetDiscoveredDevices').then((v) => {
             const list = JSON.parse(v.deepUnpack()[0]);
             list.sort((a, b) => String(a.alias).localeCompare(String(b.alias)));
+            // The same list again (the daemon repeats DeviceFound): leave the
+            // page alone, a rebuild under the pointer can eat a click.
+            const same = JSON.stringify(list) === JSON.stringify(this._devices);
             this._devices = list;
-            this._view?.render({keepSettings: true});
+            if (!same)
+                this._view?.render({keepSettings: true});
         }).catch(() => {});
+    }
+
+    /* Rescan: ask the daemon for a fresh look at the network, then keep the
+     * spinner turning a moment while the answers come in. */
+    _rescan() {
+        return dbusCall(BUS, PATH, IFACE, 'TriggerScan').catch(() => {})
+            .then(() => this._loadDevices())
+            .then(() => new Promise(r => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 2500,
+                () => { r(); return GLib.SOURCE_REMOVE; })));
     }
 
     _setConfig(key, value) {
@@ -404,18 +413,81 @@ export class FlyDropWidget {
         return dev.fingerprint || dev.ip;
     }
 
-    async _chooseFiles() {
+    /* The Control Center is a popup with a modal grab: every click on another
+     * window (the portal's file chooser) lands on the grab, which closes the
+     * popup and swallows the click, so the chooser could not even be used and
+     * the page was gone afterwards. While a chooser is up the stage grab is
+     * let go (the popup stays on screen, the chooser gets the mouse and the
+     * keyboard) and it is taken again when the chooser is done. */
+    async _withChooser(fn) {
+        const menu = this._ext._qs?.menu;
+        let suspended = false;
         try {
-            const paths = await portalChoose({title: _('Choose files to send'), multiple: true});
+            const mm = Main.panel.menuManager;
+            const g = mm._grab;
+            if (menu?.isOpen && mm.activeMenu === menu && g) {
+                g.dismiss();            // Main.popModal() later finds it already dismissed: harmless
+                suspended = true;
+            }
+        } catch (e) {
+            console.warn(`macos-cc: FlyDrop could not release the grab: ${e}`);
+        }
+        try {
+            return await fn();
+        } finally {
+            if (suspended)
+                this._takeGrabBack(menu);
+        }
+    }
+
+    _takeGrabBack(menu) {
+        try {
+            if (!menu?.isOpen || !alive(menu.actor))
+                return;
+            this._dropRegrab();
+            const grab = global.stage.grab(menu.actor);
+            global.stage.set_key_focus(menu.actor);
+            const id = menu.connect('open-state-changed', (_m, open) => {
+                if (open)
+                    return;
+                menu.disconnect(id);
+                try { grab.dismiss(); } catch (e) { /* gone */ }
+                if (this._regrab?.grab === grab)
+                    this._regrab = null;
+            });
+            this._regrab = {grab, menu, id};
+        } catch (e) {
+            console.warn(`macos-cc: FlyDrop could not take the grab back: ${e}`);
+        }
+    }
+
+    _dropRegrab() {
+        const r = this._regrab;
+        this._regrab = null;
+        if (!r)
+            return;
+        try { r.menu.disconnect(r.id); } catch (e) { /* gone */ }
+        try { r.grab.dismiss(); } catch (e) { /* gone */ }
+    }
+
+    async _chooseFiles() {
+        let failed = false;
+        try {
+            const paths = await this._withChooser(
+                () => portalChoose({title: _('Choose files to send'), multiple: true}));
             if (paths) {
                 this._pendingFiles = paths;
                 this._pendingText = '';
             }
         } catch (e) {
             console.warn(`macos-cc: FlyDrop file chooser: ${e}`);
-            this._view?.flash(_('The file chooser is not available'));
+            failed = true;
         }
-        this._view?.render();
+        // Whatever happened to the popup meanwhile, land on the FlyDrop page
+        // with the selection showing.
+        this._showPage('main');
+        if (failed)
+            this._view?.flash(_('The file chooser is not available'));
         return this._pendingFiles;
     }
 
@@ -457,15 +529,19 @@ export class FlyDropWidget {
     }
 
     async _chooseFolder() {
+        let failed = false;
         try {
-            const paths = await portalChoose({title: _('Save destination'), directory: true, multiple: false});
+            const paths = await this._withChooser(
+                () => portalChoose({title: _('Save destination'), directory: true, multiple: false}));
             if (paths)
                 await this._setConfig('download_dir', paths[0]);
         } catch (e) {
             console.warn(`macos-cc: FlyDrop folder chooser: ${e}`);
-            this._view?.flash(_('The file chooser is not available'));
+            failed = true;
         }
-        this._view?.render();
+        this._showPage('settings');
+        if (failed)
+            this._view?.flash(_('The file chooser is not available'));
     }
 
     _startDaemon() {
@@ -516,6 +592,16 @@ export class FlyDropWidget {
                 // Do not rebuild under the fingers while the name is typed.
                 if (mode === 'settings' && opts.keepSettings)
                     return;
+                // Never rebuild between the press and the release of a click.
+                if (anyPressed(box)) {
+                    if (!self._renderTimer)
+                        self._renderTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+                            self._renderTimer = 0;
+                            view.render(opts);
+                            return GLib.SOURCE_REMOVE;
+                        });
+                    return;
+                }
                 clearBox(box);
                 if (mode === 'settings')
                     renderSettings();
@@ -537,7 +623,10 @@ export class FlyDropWidget {
                 if (on !== self._receiving())
                     self._setConfig('discovery_enabled', on);
             });
-            box.add_child(ctx.headerRow(_('FlyDrop'), self._online ? sw : null));
+            const rescan = self._online ? mkRefreshButton(() => self._rescan(), {
+                minMs: 1200, state: self._scan, onDone: () => view.render({keepSettings: true}),
+            }) : null;
+            box.add_child(ctx.headerRow(_('FlyDrop'), self._online ? sw : null, rescan));
 
             if (!self._online) {
                 box.add_child(ctx.infoRow(_('The FlyDrop service is not running.')));
@@ -562,7 +651,12 @@ export class FlyDropWidget {
                 box.add_child(card);
             }
 
-            // Something is staged: pick the recipient.
+            // TOP: what to send. The two ways to pick it, then what is picked.
+            box.add_child(ctx.section(_('Send')));
+            box.add_child(row('document-send-symbolic', _('Send Files…'), null, 'mac-chip-blue',
+                () => self._chooseFiles()));
+            box.add_child(row('edit-paste-symbolic', _('Send Text or Clipboard'), null, 'mac-chip-green',
+                () => self._useClipboard()));
             if (self._pendingFiles.length || self._pendingText) {
                 const card = mkCard();
                 const n = self._pendingFiles.length;
@@ -573,7 +667,11 @@ export class FlyDropWidget {
                         'Text ready ({count} characters). Choose a device.', self._pendingText.length)
                         .replace('{count}', self._pendingText.length);
                 card.add_child(mkLabel(msg, 'mac-fly-card-title', 2));
-                card.add_child(mkButton(_('Cancel'), () => {
+                if (n) {
+                    const names = self._pendingFiles.slice(0, 3).map(f => GLib.path_get_basename(f)).join(', ');
+                    card.add_child(mkLabel(n > 3 ? `${names}…` : names, 'mac-fly-card-sub', 2));
+                }
+                card.add_child(mkButton(_('Clear'), () => {
                     self._pendingFiles = [];
                     self._pendingText = '';
                     view.render();
@@ -581,6 +679,7 @@ export class FlyDropWidget {
                 box.add_child(card);
             }
 
+            // BELOW: who to send it to (tap a device).
             box.add_child(ctx.section(_('Nearby Devices')));
             const list = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
             if (!self._devices.length) {
@@ -592,12 +691,6 @@ export class FlyDropWidget {
                     dev.deviceModel || '', 'mac-chip-blue', () => self._sendTo(dev)));
             }
             box.add_child(ctx.scrollList(list));
-
-            box.add_child(ctx.sep());
-            box.add_child(row('document-send-symbolic', _('Send Files…'), null, 'mac-chip-blue',
-                () => self._chooseFiles()));
-            box.add_child(row('edit-paste-symbolic', _('Send Text or Clipboard'), null, 'mac-chip-green',
-                () => self._useClipboard()));
 
             if (self._lastText) {
                 box.add_child(ctx.section(_('Text from {sender}').replace('{sender}', self._lastText.sender)));

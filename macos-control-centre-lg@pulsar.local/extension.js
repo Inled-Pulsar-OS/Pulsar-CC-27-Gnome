@@ -11,6 +11,7 @@ import {TogglePillTile, MediaSquareTile, CircleTile, SliderBar} from './controlC
 import {jiggle} from './jiggle.js';
 import {FlyDropWidget} from './flydrop.js';
 import {FlyPlayWidget} from './flyplay.js';
+import {alive} from './flyCommon.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js';
@@ -79,14 +80,24 @@ function later(ms, fn) {
 const SHIFT_LEFT = 34;
 
 /* ---------- D-Bus helpers ---------- */
+/* False between disable() and enable(): async answers are dropped. */
+let _ccLive = false;
 function propGet(bus, name, path, iface, prop, cb) {
     bus.call(name, path, 'org.freedesktop.DBus.Properties', 'Get',
         new GLib.Variant('(ss)', [iface, prop]), GLib.VariantType.new('(v)'),
         NONE, -1, null, (c, r) => {
+            if (!_ccLive)       // answer arrived after disable(): the actors are gone
+                return;
+            let v = null;
             try {
-                cb(c.call_finish(r).get_child_value(0).get_variant().unpack());
+                v = c.call_finish(r).get_child_value(0).get_variant().unpack();
             } catch (e) {
-                cb(null);
+                v = null;
+            }
+            try {
+                cb(v);
+            } catch (e) {
+                console.warn(`macos-cc: propGet ${prop} handler: ${e}`);
             }
         });
 }
@@ -807,6 +818,7 @@ function sliderTile(title, lowIcon, highIcon, onTrail) {
 /* ---------- extension ---------- */
 export default class MacControlCentre extends Extension {
     async enable() {
+        _ccLive = true;
         ICON_DIR = `${this.path}/icons`;
         this._qs = Main.panel.statusArea.quickSettings;
         this._ids = [];
@@ -980,6 +992,7 @@ export default class MacControlCentre extends Extension {
     }
 
     disable() {
+        _ccLive = false;
         this._openGen = (this._openGen ?? 0) + 1;   // stops the pending timers
         for (const id of this._subs ?? [])
             Gio.DBus.session.signal_unsubscribe(id);
@@ -1594,13 +1607,13 @@ export default class MacControlCentre extends Extension {
                                     if (dtype !== 1 || !this._ethernet) return;
                                     propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', p,
                                         'org.freedesktop.NetworkManager.Device', 'State', st => {
-                                            if (!this._ethernet) return;
+                                            if (!this._ethernet || !alive(this._ethernet._bubble)) return;
                                             const connected = st === 100;
                                             setOn(this._ethernet._bubble, connected, this._ethernet);
                                             if (connected) {
                                                 propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', p,
                                                     'org.freedesktop.NetworkManager.Device', 'Interface', iface => {
-                                                        if (this._ethernet)
+                                                        if (this._ethernet && alive(this._ethernet._sub))
                                                             this._ethernet._sub.text = iface || tr('on');
                                                     });
                                             } else {
@@ -1653,7 +1666,7 @@ export default class MacControlCentre extends Extension {
     // bounce). The comparison against _macGlyph avoids replaying the animation
     // on every sync (which arrives very often).
     _setPlayGlyph(name) {
-        const ic = this._playBtn?.child;
+        const ic = alive(this._playBtn) ? this._playBtn.child : null;
         if (!ic || ic._macGlyph === name)
             return;
         const first = ic._macGlyph === undefined;   // first time: no animation
@@ -1683,7 +1696,7 @@ export default class MacControlCentre extends Extension {
 
     _refreshMedia() {
         findPlayer(name => {
-            if (!this._panel)
+            if (!this._panel || !alive(this._mediaTitle))
                 return;
             if (!name) {
                 this._mediaTitle.text = tr('notPlaying');
@@ -1703,7 +1716,7 @@ export default class MacControlCentre extends Extension {
                     }
                 }));
             Promise.all([get('PlaybackStatus'), get('Metadata')]).then(([st, md]) => {
-                if (!this._panel)
+                if (!this._panel || !alive(this._mediaTitle))
                     return;
                 const playing = st?.get_string()[0] === 'Playing';
                 this._setPlayGlyph(playing ? 'pause' : 'play');
