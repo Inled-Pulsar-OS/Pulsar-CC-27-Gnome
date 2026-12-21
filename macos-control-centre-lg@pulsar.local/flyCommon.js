@@ -284,3 +284,43 @@ export function anyPressed(root) {
     }
     return false;
 }
+
+/* The open pages of a widget. A page can be on screen in two places at once
+ * (the Control Center's detail sheet and the popup of the pinned top-bar
+ * button, see pinned.js): every call goes to all of them. */
+export class ViewSet {
+    constructor() {
+        this._set = new Set();
+    }
+
+    add(v) {
+        this._set.add(v);
+    }
+
+    delete(v) {
+        this._set.delete(v);
+    }
+
+    clear() {
+        this._set.clear();
+    }
+
+    visible() {
+        return [...this._set].some(v => v.visible());
+    }
+
+    render(opts) {
+        for (const v of [...this._set])
+            v.render(opts);
+    }
+
+    flash(text) {
+        for (const v of [...this._set])
+            v.flash?.(text);
+    }
+
+    setMode(m) {
+        for (const v of [...this._set])
+            v.setMode?.(m);
+    }
+}

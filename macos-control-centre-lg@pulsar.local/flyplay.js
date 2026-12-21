@@ -16,8 +16,9 @@ import Clutter from 'gi://Clutter';
 
 import {
     _, dbusCall, dbusPropGet, nameHasOwner, nameActivatable, subscribe, mkButton, mkLabel,
-    clearBox, alive, ownShell, anyPressed, mkRefreshButton,
+    clearBox, alive, ownShell, anyPressed, mkRefreshButton, ViewSet,
 } from './flyCommon.js';
+import {pinButton} from './pinned.js';
 
 const BUS = 'org.pulsaros.FlyPlay';
 const PATH = '/org/pulsaros/FlyPlay';
@@ -45,7 +46,7 @@ export class FlyPlayWidget {
         this._ext = ext;
         this._H = H;
         this._tile = null;
-        this._view = null;
+        this._view = new ViewSet();
         this._available = null;           // null = not known yet, true / false
         this._state = 'idle';
         this._device = '';
@@ -91,7 +92,7 @@ export class FlyPlayWidget {
             this._renderTimer = 0;
         }
         this._tile = null;
-        this._view = null;
+        this._view.clear();
     }
 
     attachTile(tile) {
@@ -125,7 +126,12 @@ export class FlyPlayWidget {
         return this._state === 'casting' || this._state === 'connecting';
     }
 
+    isActive() {
+        return this._busy();
+    }
+
     _syncTile() {
+        this._ext._pins?.refresh('flyplay');
         const t = this._tile;
         if (!alive(t))
             return;
@@ -156,13 +162,19 @@ export class FlyPlayWidget {
         return this._ext._openPanel('flyplay', this._tile);
     }
 
-    /* Opens the Control Center straight on the FlyPlay page (what the Settings
-     * app asks for through org.pulsaros.FlyPlay.Shell.Open). */
+    /* Opens the FlyPlay page (what the Settings app asks for through
+     * org.pulsaros.FlyPlay.Shell.Open): the popup of the top-bar button when
+     * FlyPlay is pinned there, else the Control Center on its page. */
     _showPage() {
+        const pins = this._ext._pins;
+        if (pins?.isPinned('flyplay')) {
+            pins.open('flyplay');
+            return;
+        }
         const menu = this._ext._qs?.menu;
         if (!menu)
             return;
-        if (menu.isOpen && this._view?.visible())
+        if (menu.isOpen && this._view.visible())
             return;                      // already there: do not toggle it shut
         // _openPanel defers the page until the menu is on screen.
         this._ext._openPanel('flyplay', this._tile);
@@ -229,6 +241,7 @@ export class FlyPlayWidget {
     buildPage(ctx) {
         const self = this;
         const box = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
+        let renderTimer = 0;
         ctx.box.add_child(box);
 
         const view = {
@@ -240,9 +253,9 @@ export class FlyPlayWidget {
                     return;
                 // Never rebuild between the press and the release of a click.
                 if (anyPressed(box)) {
-                    if (!self._renderTimer)
-                        self._renderTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
-                            self._renderTimer = 0;
+                    if (!renderTimer)
+                        renderTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+                            renderTimer = 0;
                             view.render();
                             return GLib.SOURCE_REMOVE;
                         });
@@ -253,7 +266,7 @@ export class FlyPlayWidget {
                 const rescan = mkRefreshButton(() => self._rescan(), {
                     minMs: 1200, state: self._scan, onDone: () => view.render(),
                 });
-                box.add_child(ctx.headerRow(_('FlyPlay'), null, rescan));
+                box.add_child(ctx.headerRow(_('FlyPlay'), null, pinButton(self._ext, 'flyplay', rescan, ctx)));
 
                 if (self._available === false) {
                     box.add_child(ctx.infoRow(_('FlyPlay is not installed')));
@@ -298,10 +311,13 @@ export class FlyPlayWidget {
         };
 
         box.connect('destroy', () => {
-            if (self._view === view)
-                self._view = null;
+            self._view.delete(view);
+            if (renderTimer) {
+                GLib.source_remove(renderTimer);
+                renderTimer = 0;
+            }
         });
-        this._view = view;
+        this._view.add(view);
         view.render();
         // Opening the page is what may start the (D-Bus activated) backend.
         this._readState().then(() => this._loadDevices()).catch(() => {});

@@ -2452,8 +2452,12 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         ov.add_child(del);
         /* Pin: the same control as its own icon in the top bar. Only the ones
          * the bar knows how to build get the button. */
-        if (BAR_PINNABLE.includes(id)) {
-            const pinned = barControls().includes(id);
+        // FlyDrop / FlyPlay are pinned by this extension itself (pinned.js, keys
+        // `pinned-*` of its own schema); the rest by pulsar-menu-bar (`bar-controls`).
+        const own = !!(ext._pins && ext._pins.has(id) && ext._pins.available);
+        if (BAR_PINNABLE.includes(id) || own) {
+            const isPinned = () => own ? ext._pins.isPinned(id) : barControls().includes(id);
+            const pinned = isPinned();
             const pin = new St.Button({
                 style_class: 'mac-edit-badge mac-edit-pin' + (pinned ? ' mac-edit-pinned' : ''),
                 can_focus: false,
@@ -2462,8 +2466,11 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             });
             pin.set_position(Math.max(0, g.w - 24), 4);
             pin.connect('button-press-event', () => {
-                toggleBarControl(id);
-                if (barControls().includes(id))
+                if (own)
+                    ext._pins.set(id, !ext._pins.isPinned(id));
+                else
+                    toggleBarControl(id);
+                if (isPinned())
                     pin.add_style_class_name('mac-edit-pinned');
                 else
                     pin.remove_style_class_name('mac-edit-pinned');
@@ -3669,6 +3676,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     
 
     function clear() {
+        soundDisconnect();
         while (detailCont && detailCont.get_n_children() > 0) {
             const c = detailCont.get_last_child();
             if (!c) break;
@@ -3831,65 +3839,115 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         populateSound(listOut, listIn);
     }
 
+    /* Sound page. Rows are built ONCE per device and only their mark is
+     * updated afterwards (never rebuilt on a click or a signal):
+     *  - A click used to call set_default_sink() and rebuild the list at once,
+     *    but Gvc/PulseAudio apply the change asynchronously, so the rebuild
+     *    still read the OLD default and drew the check on the old row; only a
+     *    second click (after the change had landed) showed it. Now the click
+     *    marks the row optimistically and the real `default-*-changed` signal
+     *    reconciles (it reverts the mark if PulseAudio refused the change).
+     *  - No row is destroyed between press and release, so hover re-renders
+     *    and device hot-plug can no longer swallow a click. */
+    let soundState = null;
+    function soundDisconnect() {
+        const st = soundState;
+        soundState = null;
+        if (!st) return;
+        for (const [obj, id] of st.ids) { try { obj.disconnect(id); } catch (e) {} }
+        if (st.timer) { try { GLib.source_remove(st.timer); } catch (e) {} }
+    }
+
     function populateSound(listOut, listIn) {
+        soundDisconnect();
         clearChildren(listOut);
         clearChildren(listIn);
+        const mixer = ext._mixer || (h.getMixer ? h.getMixer() : null);
+        if (!mixer) {
+            listOut.add_child(infoRow(tr('noDevices', 'No hay dispositivos.')));
+            return;
+        }
+        const st = soundState = {ids: [], timer: 0, groups: []};
+        const mkGroup = (box, listFn, defFn, setFn, activeChip, iconFor, emptyMsg) => {
+            const g = {box, rows: new Map(), sel: null, empty: null};
+            st.groups.push(g);
+            const mark = (rec, on) => {
+                rec.chip.remove_style_class_name(on ? 'mac-chip-gray' : activeChip);
+                rec.chip.add_style_class_name(on ? activeChip : 'mac-chip-gray');
+                rec.mark.text = on ? '✓' : '';
+                rec.on = on;
+            };
+            const paint = () => { for (const [id, rec] of g.rows) mark(rec, id === g.sel); };
+            // Reconcile with what the mixer really says (signal / first build).
+            const reconcile = () => {
+                if (soundState !== st) return;
+                try {
+                    const def = defFn();
+                    g.sel = def ? def.get_id() : null;
+                    const devs = listFn() || [];
+                    const ids = new Set(devs.map(d => d.get_id()));
+                    // Drop rows of devices that went away, add new ones; existing
+                    // rows stay (a hovered/pressed row is never destroyed).
+                    for (const [id, rec] of [...g.rows]) {
+                        if (!ids.has(id)) { g.rows.delete(id); try { rec.btn.destroy(); } catch (e) {} }
+                    }
+                    for (const dev of devs) {
+                        const id = dev.get_id();
+                        const label = dev.get_description() || dev.get_name();
+                        let rec = g.rows.get(id);
+                        if (rec) {
+                            rec.dev = dev;
+                            if (rec.label.text !== label) rec.label.text = label;
+                            continue;
+                        }
+                        const mk = new St.Label({text: '', style_class: 'mac-panel-sub'});
+                        const row = mkRow(iconFor(dev), label, mk, 'mac-chip-gray');
+                        const btn = new St.Button({style_class: 'mac-panel-item', x_expand: true, child: row});
+                        rec = {btn, mark: mk, chip: row.get_first_child(), label: row.get_child_at_index(1), dev, on: false};
+                        g.rows.set(id, rec);
+                        const me = rec;
+                        btn.connect('clicked', () => {
+                            try {
+                                g.sel = id;
+                                paint();                     // immediate, optimistic
+                                setFn(me.dev);
+                                syncMainTiles();
+                            } catch (e) {
+                                warn(`set default failed: ${e}`);
+                                reconcile();
+                            }
+                        });
+                        box.add_child(btn);
+                    }
+                    if (!devs.length && !g.empty) {
+                        g.empty = infoRow(emptyMsg);
+                        box.add_child(g.empty);
+                    } else if (devs.length && g.empty) {
+                        try { g.empty.destroy(); } catch (e) {}
+                        g.empty = null;
+                    }
+                    paint();
+                } catch (e) { warn(`sound reconcile failed: ${e}`); }
+            };
+            g.reconcile = reconcile;
+            reconcile();
+        };
         try {
-            const mixer = ext._mixer || (h.getMixer ? h.getMixer() : null);
-            if (!mixer) {
-                listOut.add_child(infoRow(tr('noDevices', 'No hay dispositivos.')));
-                return;
-            }
-            const defSink = mixer.get_default_sink();
-            const sinks = mixer.get_sinks() || [];
-            if (!sinks.length) {
-                listOut.add_child(infoRow(tr('noDevices', 'No hay dispositivos de salida.')));
-            } else {
-                for (const sink of sinks) {
-                    const isDefault = defSink && sink.get_id() === defSink.get_id();
-                    const sName = (sink.get_name() || '').toLowerCase();
-                    const iconName = sName.includes('headphone') || sName.includes('bluez')
-                        ? 'audio-headphones-symbolic'
-                        : 'audio-speakers-symbolic';
-                    const right = isDefault ? new St.Label({text: '✓', style_class: 'mac-panel-sub'}) : null;
-                    const row = mkRow(iconName, sink.get_description() || sink.get_name(), right, isDefault ? 'mac-chip-blue' : 'mac-chip-gray');
-                    const b = new St.Button({style_class: 'mac-panel-item', x_expand: true, child: row});
-                    b.connect('clicked', () => {
-                        try {
-                            mixer.set_default_sink(sink);
-                            syncMainTiles();
-                            populateSound(listOut, listIn);
-                        } catch (e) {
-                            warn(`set_default_sink failed: ${e}`);
-                        }
-                    });
-                    listOut.add_child(b);
-                }
-            }
-
-            const defSource = mixer.get_default_source();
-            const sources = mixer.get_sources() || [];
-            if (!sources.length) {
-                listIn.add_child(infoRow(tr('noDevices', 'No hay dispositivos de entrada.')));
-            } else {
-                for (const source of sources) {
-                    const isDefault = defSource && source.get_id() === defSource.get_id();
-                    const iconName = 'audio-input-microphone-symbolic';
-                    const right = isDefault ? new St.Label({text: '✓', style_class: 'mac-panel-sub'}) : null;
-                    const row = mkRow(iconName, source.get_description() || source.get_name(), right, isDefault ? 'mac-chip-purple' : 'mac-chip-gray');
-                    const b = new St.Button({style_class: 'mac-panel-item', x_expand: true, child: row});
-                    b.connect('clicked', () => {
-                        try {
-                            mixer.set_default_source(source);
-                            syncMainTiles();
-                            populateSound(listOut, listIn);
-                        } catch (e) {
-                            warn(`set_default_source failed: ${e}`);
-                        }
-                    });
-                    listIn.add_child(b);
-                }
-            }
+            mkGroup(listOut, () => mixer.get_sinks(), () => mixer.get_default_sink(),
+                (d) => mixer.set_default_sink(d), 'mac-chip-blue',
+                (d) => {
+                    const n = (d.get_name() || '').toLowerCase();
+                    return n.includes('headphone') || n.includes('bluez') ? 'audio-headphones-symbolic' : 'audio-speakers-symbolic';
+                }, tr('noDevices', 'No hay dispositivos de salida.'));
+            mkGroup(listIn, () => mixer.get_sources(), () => mixer.get_default_source(),
+                (d) => mixer.set_default_source(d), 'mac-chip-purple',
+                () => 'audio-input-microphone-symbolic', tr('noDevices', 'No hay dispositivos de entrada.'));
+            const [gOut, gIn] = st.groups;
+            const on = (sig, fn) => { try { st.ids.push([mixer, mixer.connect(sig, fn)]); } catch (e) {} };
+            on('default-sink-changed', () => gOut.reconcile());
+            on('default-source-changed', () => gIn.reconcile());
+            for (const sg of ['output-added', 'output-removed']) on(sg, () => gOut.reconcile());
+            for (const sg of ['input-added', 'input-removed']) on(sg, () => gIn.reconcile());
         } catch (e) {
             warn(`populateSound failed: ${e}`);
         }
@@ -3916,6 +3974,12 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             }
         } catch (e) {}
         return null;
+    }
+
+    // A refresh must not destroy the row the user is pressing right now (press on
+    // the old row, release on a new one = the click is lost).
+    function listBusy(list) {
+        try { return list.get_children().some(c => c.pressed || c.has_key_focus()); } catch (e) { return false; }
     }
 
     async function populateWifi(list, myGen, animate) {
@@ -3948,6 +4012,10 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             rows.sort((x, y) => (y.strength - x.strength) || x.ssid.localeCompare(y.ssid));
             if (gen !== myGen) return;
             if (!rows.length) { clearChildren(list); list.add_child(infoRow(tr('noNetworks', 'No networks found.'))); return; }
+            if (!animate && listBusy(list)) {
+                timer(250, () => { if (gen === myGen) populateWifi(list, myGen, false).catch(() => {}); return GLib.SOURCE_REMOVE; });
+                return;
+            }
             // Clear right before repopulating (synchronously) so a refresh never
             // leaves the list momentarily empty/flickering.
             clearChildren(list);
@@ -3999,6 +4067,10 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             devices.sort((x, y) => (y.connected - x.connected) || (y.paired - x.paired) || x.name.localeCompare(y.name));
             if (gen !== myGen) return;
             if (!devices.length) { clearChildren(list); list.add_child(infoRow(tr('noBt', 'No Bluetooth devices.'))); return; }
+            if (!animate && listBusy(list)) {
+                timer(250, () => { if (gen === myGen) populateBluetooth(list, myGen, false).catch(() => {}); return GLib.SOURCE_REMOVE; });
+                return;
+            }
             // Clear right before repopulating (synchronously) to avoid a flash of
             // an empty list while a refresh is in flight.
             clearChildren(list);
@@ -4363,6 +4435,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
 
     function destroy() {
         _dead = true;
+        soundDisconnect();
         const ctx = GLib.MainContext.default();
         for (const id of _srcs) {
             // only the ones still pending: some were removed by their owner already
@@ -4650,7 +4723,25 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         return () => { if (pages[kind] === builder) delete pages[kind]; };
     }
 
-    const api = {open, close, destroy, back, takeControl, returnControl, registerPage};
+    /* Builds a registered page (FlyDrop, FlyPlay) into `box` of ANOTHER host: the
+     * popup of a pinned top-bar button (pinned.js). The page gets the same row
+     * builders as in the sheet; `host.close()` stands for "back" / "close the
+     * menu" and there is no back row. */
+    function buildHostedPage(kind, box, host) {
+        const builder = pages[kind];
+        if (!builder)
+            return false;
+        builder({
+            box, mkRow, mkSwitch, headerRow, sep, section, mkRefreshButton, infoRow, scrollList, tr,
+            backRow: () => new St.Widget({visible: false, width: 0, height: 0}),
+            back: () => host.close(),
+            closeMenu: () => host.close(),
+            host,
+        });
+        return true;
+    }
+
+    const api = {open, close, destroy, back, takeControl, returnControl, registerPage, buildHostedPage};
     // `anchor` is a private closure variable. The shell caches extension.js, so
     // an older build can still be running until the next login; that build sets
     // the anchor through `ext._pan._anchor = <tile>` and then calls open(). Expose

@@ -1008,3 +1008,18 @@
 .mac-light .mac-fly-card-title,
 .mac-light .mac-fly-btn,
 .mac-light .mac-fly-entry { color: #1c1c1e; caret-color: #1c1c1e; }
+
+/* ---- FlyDrop / FlyPlay pinned to the top bar (pinned.js) ---- */
+.mac-pin-dot {
+    width: 6px; height: 6px;
+    border-radius: 3px;
+    background-color: #0a84ff;
+    margin: 2px 0 0 0;
+}
+.mac-pin-menu-box { padding: 0; }
+.mac-pin-item { padding: 0; margin: 0; }
+.mac-pin-page { min-width: 320px; padding: 8px 6px; }
+.mac-pin-extra { spacing: 2px; }
+.mac-pin-btn { margin: 0 4px 0 0; }
+.mac-pin-on .mac-refresh-icon { color: #0a84ff; }
+.mac-light .mac-pin-on .mac-refresh-icon { color: #0a84ff; }

@@ -22,8 +22,9 @@ import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 import {
     _, ngettext, dbusCall, nameHasOwner, subscribe, mkButton, mkLabel, mkCard,
-    clearBox, alive, ownShell, anyPressed, mkRefreshButton,
+    clearBox, alive, ownShell, anyPressed, mkRefreshButton, ViewSet,
 } from './flyCommon.js';
+import {pinButton} from './pinned.js';
 
 const BUS = 'es.pulsaros.FlyDrop';
 const PATH = '/es/pulsaros/FlyDrop';
@@ -114,7 +115,8 @@ export class FlyDropWidget {
         this._pendingText = '';
         this._incoming = new Map();       // session id -> {sender, summary, size, timer}
         this._lastText = null;            // {sender, text}
-        this._view = null;                // the open page, or null
+        this._view = new ViewSet();       // the open pages (CC sheet and/or pinned popup)
+        this._xfers = new Map();          // session id -> timer: transfers in progress
         this._unsubs = [];
         this._notes = new Map();          // session id -> notification
         this._source = null;
@@ -142,8 +144,13 @@ export class FlyDropWidget {
                 const [sid, sender, summary, size] = p.deepUnpack();
                 this._onIncoming(sid, sender, summary, size);
             }),
+            subscribe(BUS, IFACE, 'TransferProgress', PATH, (p) => {
+                const [sid, progress] = p.deepUnpack();
+                this._xferSeen(sid, progress < 1);
+            }),
             subscribe(BUS, IFACE, 'TransferCompleted', PATH, (p) => {
                 const [sid] = p.deepUnpack();
+                this._xferSeen(sid, false);
                 this._dropIncoming(sid);
             }),
             subscribe(BUS, IFACE, 'TextReceived', PATH, (p) => {
@@ -191,8 +198,11 @@ export class FlyDropWidget {
         this._notes.clear();
         try { this._source?.destroy(); } catch (e) { /* gone */ }
         this._source = null;
+        for (const t of this._xfers.values())
+            GLib.source_remove(t);
+        this._xfers.clear();
         this._tile = null;
-        this._view = null;
+        this._view.clear();
     }
 
     /* ---------- the exported object (es.pulsaros.FlyDrop.Shell, see ownShell) ---------- */
@@ -204,13 +214,19 @@ export class FlyDropWidget {
         this._showPage(page === 'settings' ? 'settings' : 'main');
     }
 
-    /* Opens the Control Center straight on the FlyDrop page. */
+    /* Opens the FlyDrop page: the popup of the top-bar button when FlyDrop is
+     * pinned there, else the Control Center straight on its page. */
     _showPage(mode = 'main') {
         this._wantMode = mode;
+        const pins = this._ext._pins;
+        if (pins?.isPinned('flydrop')) {
+            pins.open('flydrop', mode);
+            return;
+        }
         const menu = this._ext._qs?.menu;
         if (!menu)
             return;
-        if (menu.isOpen && this._view?.visible()) {
+        if (menu.isOpen && this._view.visible()) {
             this._view.setMode(mode);
             return;
         }
@@ -238,6 +254,7 @@ export class FlyDropWidget {
     }
 
     _syncTile() {
+        this._ext._pins?.refresh('flydrop');
         const t = this._tile;
         if (!alive(t))
             return;
@@ -420,7 +437,7 @@ export class FlyDropWidget {
      * let go (the popup stays on screen, the chooser gets the mouse and the
      * keyboard) and it is taken again when the chooser is done. */
     async _withChooser(fn) {
-        const menu = this._ext._qs?.menu;
+        const menu = this._menu();
         let suspended = false;
         try {
             const mm = Main.panel.menuManager;
@@ -513,7 +530,7 @@ export class FlyDropWidget {
         this._pendingFiles = [];
         this._pendingText = '';
         // The daemon shows the progress animation; get out of its way.
-        this._ext._qs?.menu?.close();
+        this._menu()?.close();
     }
 
     _useClipboard() {
@@ -558,6 +575,7 @@ export class FlyDropWidget {
     buildPage(ctx) {
         const self = this;
         const box = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
+        let renderTimer = 0;
         ctx.box.add_child(box);
         let mode = this._wantMode ?? 'main';
         this._wantMode = 'main';
@@ -594,9 +612,9 @@ export class FlyDropWidget {
                     return;
                 // Never rebuild between the press and the release of a click.
                 if (anyPressed(box)) {
-                    if (!self._renderTimer)
-                        self._renderTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
-                            self._renderTimer = 0;
+                    if (!renderTimer)
+                        renderTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
+                            renderTimer = 0;
                             view.render(opts);
                             return GLib.SOURCE_REMOVE;
                         });
@@ -626,7 +644,7 @@ export class FlyDropWidget {
             const rescan = self._online ? mkRefreshButton(() => self._rescan(), {
                 minMs: 1200, state: self._scan, onDone: () => view.render({keepSettings: true}),
             }) : null;
-            box.add_child(ctx.headerRow(_('FlyDrop'), self._online ? sw : null, rescan));
+            box.add_child(ctx.headerRow(_('FlyDrop'), self._online ? sw : null, pinButton(self._ext, 'flydrop', rescan, ctx)));
 
             if (!self._online) {
                 box.add_child(ctx.infoRow(_('The FlyDrop service is not running.')));
@@ -763,19 +781,22 @@ export class FlyDropWidget {
             box.add_child(ctx.sep());
             box.add_child(row('folder-download-symbolic', _('Open Downloads'), null, 'mac-chip-gray', () => {
                 dbusCall(BUS, PATH, IFACE, 'OpenDownloadsFolder').catch(() => {});
-                self._ext._qs?.menu?.close();
+                self._menu()?.close();
             }));
         };
 
         box.connect('destroy', () => {
-            if (self._view === view)
-                self._view = null;
+            self._view.delete(view);
+            if (renderTimer) {
+                GLib.source_remove(renderTimer);
+                renderTimer = 0;
+            }
             if (noteTimer)
                 GLib.source_remove(noteTimer);
             if (aliasTimer)
                 GLib.source_remove(aliasTimer);
         });
-        this._view = view;
+        this._view.add(view);
         view.render();
         // A fresh look at the network each time the page opens.
         if (this._online) {

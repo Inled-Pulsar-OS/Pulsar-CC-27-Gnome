@@ -11,6 +11,7 @@ import {TogglePillTile, MediaSquareTile, CircleTile, SliderBar} from './controlC
 import {jiggle} from './jiggle.js';
 import {FlyDropWidget} from './flydrop.js';
 import {FlyPlayWidget} from './flyplay.js';
+import {PinManager} from './pinned.js';
 import {alive} from './flyCommon.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
@@ -871,6 +872,13 @@ export default class MacControlCentre extends Extension {
         } catch (e) {
             console.warn(`macos-cc: FlyPlay widget not started: ${e}`);
         }
+        // FlyDrop / FlyPlay pinned to the top bar as icons of their own.
+        try {
+            this._pins = new PinManager(this);
+        } catch (e) {
+            console.warn(`macos-cc: pinned top-bar items not started: ${e}`);
+            this._pins = null;
+        }
         // Marks the built-in gliding sliders (fresh extension.js): pannelli.js
         // looks for this marker, so its own glide hook stays off and the two
         // never fight over the same bar.
@@ -1003,6 +1011,8 @@ export default class MacControlCentre extends Extension {
         for (const un of this._unregPages ?? [])
             un?.();
         this._unregPages = [];
+        this._pins?.destroy();
+        this._pins = null;
         this._flyDrop?.destroy();
         this._flyDrop = null;
         this._flyPlay?.destroy();

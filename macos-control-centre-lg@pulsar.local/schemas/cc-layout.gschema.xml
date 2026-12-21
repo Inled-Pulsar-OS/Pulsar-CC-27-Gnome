@@ -14,5 +14,15 @@
       <summary>Control Center layout</summary>
       <description>JSON list of {id, span}. Order is the packing order; span 1 draws a block as a circle, span 2 as a pill (only the toggles can change). An id that is absent is removed from the grid.</description>
     </key>
+    <key name="pinned-flydrop" type="b">
+      <default>false</default>
+      <summary>FlyDrop in the top bar</summary>
+      <description>Show FlyDrop as an icon of its own in the top bar ("Show in Menu Bar"). Kept apart from the layout so that a layout migration or reset never unpins it.</description>
+    </key>
+    <key name="pinned-flyplay" type="b">
+      <default>false</default>
+      <summary>FlyPlay in the top bar</summary>
+      <description>Show FlyPlay as an icon of its own in the top bar ("Show in Menu Bar").</description>
+    </key>
   </schema>
 </schemalist>
