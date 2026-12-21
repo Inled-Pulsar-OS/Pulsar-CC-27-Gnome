@@ -1,7 +1,7 @@
 # Pulsar CC 27 — MacOS Control Center for GNOME
 
-<img width="365" height="569" alt="Pulsar-CC-27 (No Blur)" src="https://github.com/user-attachments/assets/7f6a8b61-5f11-4396-bf21-215335e58393" />
-<img width="365" height="569" alt="Pulsar-CC-27 (Blur)" src="https://github.com/user-attachments/assets/d8cdb1a2-f7f4-44fe-b011-78ec8b58b342" />
+<img width="365" height="550" alt="Pulsar CC 27 — Control Center (Golden Gate)" src="screenshots/control-center-golden-gate.png" />
+<img width="365" height="529" alt="Pulsar CC 27 — Control Center (lake)" src="screenshots/control-center-lake.webp" />
 
 A **macOS-style Control Center** for GNOME Shell 50 and 51, featuring a **Liquid Glass** effect. Tiles, four circular elements, the media player, and sliders are all marked as `"toggle"` elements, allowing the *Liquid Glass* extension to apply the glass effect to **every element**, not just the buttons.
 
@@ -24,6 +24,27 @@ Created by **[Agnell02010](https://github.com/Agnell02010)**.
 | **Font** | San Francisco (`SF UI Text`) |
 | **Liquid Glass** | Glass effect applied to every element of the panel |
 | **Animations** | cascading open, press feedback, crossfade play/pause — tunable without logging out |
+
+---
+
+## 📸 Gallery
+
+<img width="280" alt="Wi-Fi panel" src="screenshots/control-center-wifi.png" />
+<img width="280" alt="Bluetooth panel" src="screenshots/control-center-bluetooth.png" />
+<img width="280" alt="Focus panel" src="screenshots/control-center-focus.png" />
+<img width="280" alt="Display panel" src="screenshots/control-center-display.png" />
+
+- **Wi-Fi panel** — expands the Wi-Fi tile: toggle, connected network (`Eolo_W8R9he`) and shortcuts to network and Wi-Fi settings.
+- **Bluetooth panel** — expands the Bluetooth tile: toggle and shortcut to Bluetooth settings.
+- **Focus panel** — expands the Focus tile: Do Not Disturb toggle and shortcut to Focus settings.
+- **Display panel** — expands the Display tile: brightness slider, Dark Mode and Night Light toggles, and shortcut to display settings.
+
+<table>
+<tr>
+<td><img width="326" alt="Slider handle at rest" src="screenshots/slider-handle-rest.png" /><br /><sub><b>Slider handle at rest</b> — the thumb is a plain rounded pill on the track.</sub></td>
+<td><img width="326" alt="Slider handle pressed" src="screenshots/slider-handle-pressed.png" /><br /><sub><b>Slider handle pressed</b> — a ring appears around the thumb while it is held or dragged.</sub></td>
+</tr>
+</table>
 
 ---
 
