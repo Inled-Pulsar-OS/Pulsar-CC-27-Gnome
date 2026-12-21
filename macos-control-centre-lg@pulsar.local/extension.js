@@ -9,6 +9,8 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {TogglePillTile, MediaSquareTile, CircleTile, SliderBar} from './controlCenter.js';
 import {jiggle} from './jiggle.js';
+import {FlyDropWidget} from './flydrop.js';
+import {FlyPlayWidget} from './flyplay.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js';
@@ -839,6 +841,24 @@ export default class MacControlCentre extends Extension {
 
         this._applyTransparentContainer(true);
         this._buildPanel();
+
+        /* FlyDrop and FlyPlay: the tiles were just built; each controller talks
+         * to its own D-Bus service and fills its tile and its detail page. A
+         * failure here must never stop the rest of the Control Center. */
+        try {
+            this._flyDrop = new FlyDropWidget(this, HELPERS);
+            this._flyDrop.attachTile(this._flydrop);
+            this._unregPages = [this._pan?.registerPage?.('flydrop', c => this._flyDrop.buildPage(c))];
+        } catch (e) {
+            console.warn(`macos-cc: FlyDrop widget not started: ${e}`);
+        }
+        try {
+            this._flyPlay = new FlyPlayWidget(this, HELPERS);
+            this._flyPlay.attachTile(this._flyplay);
+            (this._unregPages ??= []).push(this._pan?.registerPage?.('flyplay', c => this._flyPlay.buildPage(c)));
+        } catch (e) {
+            console.warn(`macos-cc: FlyPlay widget not started: ${e}`);
+        }
         // Marks the built-in gliding sliders (fresh extension.js): pannelli.js
         // looks for this marker, so its own glide hook stays off and the two
         // never fight over the same bar.
@@ -967,6 +987,13 @@ export default class MacControlCentre extends Extension {
         for (const [obj, id] of this._ids ?? [])
             obj.disconnect(id);
         this._ids = [];
+        for (const un of this._unregPages ?? [])
+            un?.();
+        this._unregPages = [];
+        this._flyDrop?.destroy();
+        this._flyDrop = null;
+        this._flyPlay?.destroy();
+        this._flyPlay = null;
         this._pan?.destroy();
         this._pan = null;
         this._panel?.destroy();
@@ -1240,6 +1267,20 @@ export default class MacControlCentre extends Extension {
         rowEth.add_child(this._ethernet);
         panel.add_child(rowEth);
 
+        /* Row: FlyDrop (AirDrop-like sharing) and FlyPlay (cast the screen). */
+        const rowFly = new St.BoxLayout({style_class: 'mac-row'});
+        this._flydrop = wideTile('mc:flydrop', 'FlyDrop', '', '',
+            () => this._flyDrop?.onToggle(),
+            (anchor) => this._openPanel('flydrop', anchor)
+        );
+        this._flyplay = wideTile('mc:flyplay', 'FlyPlay', '', '',
+            () => this._flyPlay?.onToggle(),
+            (anchor) => this._openPanel('flyplay', anchor)
+        );
+        rowFly.add_child(this._flydrop);
+        rowFly.add_child(this._flyplay);
+        panel.add_child(rowFly);
+
         /* Sliders */
         this._display = sliderTile(tr('display'), 'mc:sun-min', 'mc:sun-max');
         this._sound = sliderTile(tr('sound'), 'mc:speaker-low', 'mc:speaker-high', (btn) => {
@@ -1332,7 +1373,7 @@ export default class MacControlCentre extends Extension {
             this._wifi, this._bt, this._mediaTile,
             this._night, this._stage, this._mirror,
             this._dark, this._shot, this._dnd,
-            this._ethernet,
+            this._ethernet, this._flydrop, this._flyplay,
             this._display, this._sound, this._mic, editBtn,
         ];
         for (const a of this._enterActors)

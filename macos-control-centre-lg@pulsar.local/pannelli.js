@@ -541,6 +541,7 @@ export function crea(ext, h) {
     let currentKind = null;
     let closing = false;
     let anchor = null;     // actor that triggered opening the detail (used to pivot from it)
+    const pages = {};      // kind -> builder(ctx): detail pages registered by other modules (FlyDrop, FlyPlay)
 
     /* extension.js falls back to the KEY when it does not know one ("done",
      * "addBlock"), and that string is truthy: the fallback here was therefore
@@ -1158,6 +1159,8 @@ export function crea(ext, h) {
         pill(ext._night, 36);
         pill(ext._dnd, 36);
         pill(ext._ethernet, 36);
+        pill(ext._flydrop, 36);
+        pill(ext._flyplay, 36);
         // A little less round than the pills: at 62px tall a capsule read as a
         // lozenge, while the reference keeps a softer, boxier rounded rect.
         pill(ext._display, 26);
@@ -1168,7 +1171,7 @@ export function crea(ext, h) {
          * painted by controlCenter.js, which the shell caches until a login, so
          * the draw is replaced here on the live shape, same geometry (disc at
          * cx 33, r 19) and much less white. */
-        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet])
+        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet, ext._flydrop, ext._flyplay])
             transparentDisc(t);
         /* The whole panel is scaled up by GROW ~5% from the geometry
          * controlCenter.js was built with (146x68 pills, 303x62 sliders,
@@ -1183,7 +1186,7 @@ export function crea(ext, h) {
          * re-imported on every enable. The stylesheet carries the same numbers,
          * so a pod's own CSS box and the pod cannot disagree. */
         const GROW = 1.05;
-        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet]) {
+        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet, ext._flydrop, ext._flyplay]) {
             try {
                 if (!t || t._macTall)
                     continue;
@@ -1243,7 +1246,7 @@ export function crea(ext, h) {
          * edge exactly where the text block starts. Done here, on the
          * live pods, because controlCenter.js is cached by the shell until a
          * login; the hit area and the glyph follow the disc. */
-        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet]) {
+        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet, ext._flydrop, ext._flyplay]) {
             try {
                 const sh = t && t.shape;
                 if (!sh || sh._macDiscFit)
@@ -1514,6 +1517,8 @@ export function crea(ext, h) {
             shot: {kind: 'circle', span: 1, actor: ext._shot, name: tr('shot', 'Captura')},
             focus: {kind: 'toggle', span: 2, actor: ext._dnd, name: tr('focus', 'Concentración')},
             ethernet: {kind: 'toggle', span: 2, actor: ext._ethernet, name: 'Ethernet'},
+            flydrop: {kind: 'toggle', span: 2, actor: ext._flydrop, name: 'FlyDrop'},
+            flyplay: {kind: 'toggle', span: 2, actor: ext._flyplay, name: 'FlyPlay'},
             display: {kind: 'slider', span: 4, actor: ext._display, name: tr('display', 'Pantalla')},
             sound: {kind: 'slider', span: 4, actor: ext._sound, name: tr('sound', 'Sonido')},
             mic: {kind: 'slider', span: 4, actor: ext._mic, name: tr('mic', 'Micrófono')},
@@ -1534,9 +1539,11 @@ export function crea(ext, h) {
         {id: 'shot', span: 1, col: 1, row: 3},
         {id: 'focus', span: 2, col: 2, row: 3},
         {id: 'ethernet', span: 2, col: 0, row: 4},
-        {id: 'display', span: 4, col: 0, row: 5},
-        {id: 'sound', span: 4, col: 0, row: 6},
-        {id: 'mic', span: 4, col: 0, row: 7},
+        {id: 'flydrop', span: 2, col: 0, row: 5},
+        {id: 'flyplay', span: 2, col: 2, row: 5},
+        {id: 'display', span: 4, col: 0, row: 6},
+        {id: 'sound', span: 4, col: 0, row: 7},
+        {id: 'mic', span: 4, col: 0, row: 8},
     ];
 
     /* Footprint of a block in cells. */
@@ -1983,6 +1990,19 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     }
     const layoutFile = () => GLib.build_filenamev([GLib.get_user_config_dir(), 'macos-cc-layout.json']);
 
+    /* True when the one-time addition of the FlyDrop / FlyPlay tiles to a saved
+     * layout has already been done (it is recorded as a side effect). */
+    function flyTilesMigrated() {
+        const flag = GLib.build_filenamev([GLib.get_user_config_dir(), 'pulsar-cc', 'fly-tiles-added']);
+        if (GLib.file_test(flag, GLib.FileTest.EXISTS))
+            return true;
+        try {
+            GLib.mkdir_with_parents(GLib.path_get_dirname(flag), 0o755);
+            GLib.file_set_contents(flag, '1');
+        } catch (e) { warn(`fly tiles flag: ${e && (e.message || e)}`); }
+        return false;
+    }
+
     function readLayout() {
         let raw = '';
         try {
@@ -2014,6 +2034,22 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 }
             }
             if (out.length) {
+                /* A layout saved before FlyDrop / FlyPlay existed does not list
+                 * them: add them ONCE, in the first free cells (a flag file
+                 * remembers it, so a block the user removes later stays
+                 * removed). */
+                if (!seen.has('flydrop') && !seen.has('flyplay') && !flyTilesMigrated()) {
+                    // Just above the first slider (they share its row number:
+                    // the packing is stable, so they land before it), or at
+                    // the end when there is none.
+                    let at = out.findIndex(e => ['display', 'sound', 'mic'].includes(e.id));
+                    const row = at >= 0 ? out[at].row : -1;
+                    if (at < 0)
+                        at = out.length;
+                    const add = ['flydrop', 'flyplay'].filter(id => defs[id])
+                        .map((id, i) => ({id, span: 2, col: row >= 0 ? i * 2 : -1, row}));
+                    out.splice(at, 0, ...add);
+                }
                 if (!seen.has('mic') && defs.mic) {
                     const soundIdx = out.findIndex(e => e.id === 'sound');
                     const soundRow = soundIdx >= 0 ? out[soundIdx].row : 5;
@@ -4059,6 +4095,23 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 detailCont.add_child(sep());
                 detailCont.add_child(settingsRow('gnome-control-center network', tr('netSettings', 'Network Settings…'), 'mac-chip-blue'));
             });
+            else if (pages[kind]) {
+                /* A page that another module registered (FlyDrop, FlyPlay): it
+                 * fills the sheet with the same rows the built-in ones use. A
+                 * page that fails must not take the Control Center with it. */
+                try {
+                    pages[kind]({
+                        box: detailCont, mkRow, mkSwitch, backRow, headerRow, sep, section,
+                        infoRow, scrollList, back, tr,
+                        closeMenu: () => { try { ext._qs.menu.close(); } catch (e) {} },
+                    });
+                } catch (e) {
+                    fail(e, 'page ' + kind);
+                    clear();
+                    detailCont.add_child(backRow());
+                    detailCont.add_child(infoRow(String(e && e.message || e)));
+                }
+            }
             else { resetMainInstant(); return false; }
 
             // Kick the data off a beat *after* the stretch starts, instead of when
@@ -4443,7 +4496,14 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         } catch (e) { fail(e, 'return control'); }
     }
 
-    const api = {open, close, destroy, back, takeControl, returnControl};
+    /* Lets another module add a detail page: registerPage('flydrop', ctx => ...)
+     * and then ext._openPanel('flydrop', tile). Returns the function that removes it. */
+    function registerPage(kind, builder) {
+        pages[kind] = builder;
+        return () => { if (pages[kind] === builder) delete pages[kind]; };
+    }
+
+    const api = {open, close, destroy, back, takeControl, returnControl, registerPage};
     // `anchor` is a private closure variable. The shell caches extension.js, so
     // an older build can still be running until the next login; that build sets
     // the anchor through `ext._pan._anchor = <tile>` and then calls open(). Expose

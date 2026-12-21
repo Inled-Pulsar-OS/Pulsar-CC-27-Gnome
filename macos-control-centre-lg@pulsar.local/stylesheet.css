@@ -926,3 +926,98 @@
 /* Pin to the top bar (edit mode) */
 .mac-edit-pin { font-size: 12px; }
 .mac-edit-pinned { background-color: #0a84ff; color: white; }
+
+/* -------- FlyDrop / FlyPlay pages (flydrop.js, flyplay.js) --------
+ * Everything that is filled lives in a Liquid Glass pod, so fills are
+ * two-stop gradients (see the note above .mac-panel-item). */
+.mac-fly-status {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.62);
+    padding: 2px 10px 4px 10px;
+}
+.mac-fly-note {
+    font-size: 12px;
+    font-weight: 600;
+    color: rgba(255, 255, 255, 0.9);
+    padding: 2px 10px 4px 10px;
+}
+.mac-fly-error {
+    font-size: 12px;
+    font-weight: 600;
+    color: #ff6b62;
+    padding: 2px 10px 4px 10px;
+}
+.mac-fly-hint {
+    font-size: 11px;
+    color: rgba(255, 255, 255, 0.5);
+    padding: 0 10px 4px 10px;
+}
+.mac-fly-card {
+    margin: 4px 2px;
+    padding: 9px 12px;
+    spacing: 3px;
+    border-radius: 16px;
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(255, 255, 255, 0.14);
+    background-gradient-end: rgba(255, 255, 255, 0.14);
+}
+.mac-fly-card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: white;
+}
+.mac-fly-card-sub {
+    font-size: 12px;
+    color: rgba(255, 255, 255, 0.72);
+}
+.mac-fly-btns { spacing: 8px; padding-top: 4px; }
+.mac-fly-btn {
+    min-height: 26px;
+    margin: 4px 2px 2px 2px;
+    padding: 0 12px;
+    border-radius: 13px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: white;
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(255, 255, 255, 0.20);
+    background-gradient-end: rgba(255, 255, 255, 0.20);
+}
+.mac-fly-btn:hover,
+.mac-fly-btn:focus {
+    background-gradient-start: rgba(255, 255, 255, 0.30);
+    background-gradient-end: rgba(255, 255, 255, 0.30);
+}
+.mac-fly-btn-primary {
+    color: white;
+    background-gradient-start: rgba(44, 166, 255, 0.92);
+    background-gradient-end: rgba(44, 166, 255, 0.92);
+}
+.mac-fly-btn-primary:hover,
+.mac-fly-btn-primary:focus {
+    background-gradient-start: rgba(84, 186, 255, 0.96);
+    background-gradient-end: rgba(84, 186, 255, 0.96);
+}
+.mac-fly-entry {
+    margin: 0 10px 4px 10px;
+    padding: 6px 12px;
+    border-radius: 12px;
+    font-size: 13px;
+    color: white;
+    caret-color: white;
+    selection-background-color: rgba(255, 255, 255, 0.35);
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(255, 255, 255, 0.14);
+    background-gradient-end: rgba(255, 255, 255, 0.14);
+}
+.mac-fly-entry:focus {
+    background-gradient-start: rgba(255, 255, 255, 0.22);
+    background-gradient-end: rgba(255, 255, 255, 0.22);
+}
+.mac-light .mac-fly-status,
+.mac-light .mac-fly-hint,
+.mac-light .mac-fly-card-sub { color: rgba(28, 28, 30, 0.62); }
+.mac-light .mac-fly-note,
+.mac-light .mac-fly-card-title,
+.mac-light .mac-fly-btn,
+.mac-light .mac-fly-entry { color: #1c1c1e; caret-color: #1c1c1e; }
