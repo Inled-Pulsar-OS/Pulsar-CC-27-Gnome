@@ -40,6 +40,24 @@ const DEFS = {
         title: 'FlyPlay', widget: '_flyPlay'},
 };
 
+/* The popup of a hosted page has no frame of its own: the glass is the popup's
+ * (rounded like the Control Center sheet), the page inside is transparent.
+ * Shared with pulsar-menu-bar, which hosts the sound page the same way. */
+export function hostFrame(menu, on) {
+    if (on) {
+        menu.box.add_style_class_name('mac-hosted-page');
+        menu.box.set_style('padding: 0; margin: 0; width: auto; min-width: 0;');
+        menu.actor.set_style('min-width: 0; width: auto;');
+    } else {
+        menu.box.remove_style_class_name('mac-hosted-page');
+        menu.box.set_style(null);
+        menu.actor.set_style(null);
+    }
+    menu._pulsarGlassExpand = on ? 0 : undefined;
+    menu._pulsarNoMorph = on;
+    menu._pulsarGlassRadius = on ? 32.5 : undefined;
+}
+
 const PinButton = GObject.registerClass(
 class PinButton extends PanelMenu.Button {
     _init(mgr, id) {
@@ -65,6 +83,7 @@ class PinButton extends PanelMenu.Button {
 
         this.menu.actor.add_style_class_name('mac-pin-menu');
         this.menu.box.add_style_class_name('mac-pin-menu-box');
+        hostFrame(this.menu, true);
         // A popup with no item does not open at all: the page lives inside one
         // inert item (not reactive, no padding), built when the popup opens.
         this._item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false, activate: false});
@@ -88,8 +107,14 @@ class PinButton extends PanelMenu.Button {
         if (this._content && alive(this._content))
             return;
         const ext = this._mgr.ext;
+        // The very container the Control Center sheet uses (mac-cc-detail): same
+        // width, padding, spacing and colours, so every row looks as it does there.
         const content = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL,
-            style_class: 'mac-pin-page', x_expand: true});
+            style_class: 'mac-cc-detail mac-pin-page', x_expand: true});
+        // Same box as the Control Center's sheet: 318 wide, its page 265 wide
+        // inside (12 + 13 / 12 + 15 of padding: the sheet's own and the scroll
+        // wrapper's). Without it the popup came out 342 wide.
+        content.set_style('width: 265px; padding: 12px 25px 12px 28px;');
         try {
             if (ext._panel?.has_style_class_name('mac-light'))
                 content.add_style_class_name('mac-light');

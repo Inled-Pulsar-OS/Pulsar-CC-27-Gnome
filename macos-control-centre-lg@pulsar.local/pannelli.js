@@ -3705,10 +3705,13 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         return r;
     }
 
-    function settingsRow(cmd, label, chipClass) {
+    function settingsRow(cmd, label, chipClass, closeFn) {
         const b = new St.Button({style_class: 'mac-panel-item', x_expand: true,
             child: mkRow('emblem-system-symbolic', label, null, chipClass || 'mac-chip-gray')});
-        b.connect('clicked', () => { launch(cmd); try { ext._qs.menu.close(); } catch (e) {} });
+        b.connect('clicked', () => {
+            launch(cmd);
+            try { closeFn ? closeFn() : ext._qs.menu.close(); } catch (e) {}
+        });
         return b;
     }
 
@@ -3822,21 +3825,35 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         return list;
     }
 
-    function skeletonSound() {
-        detailCont.add_child(backRow());
-        detailCont.add_child(sep());
-        detailCont.add_child(headerRow(tr('sound', 'Sonido'), null));
-        detailCont.add_child(sep());
-        detailCont.add_child(section(tr('output', 'Dispositivos de salida')));
+    /* The sound page. In the sheet (`host` null) it fills detailCont; hosted in
+     * another popup (a top-bar sound pill, see buildHostedPage) it fills `into`,
+     * with `host.back` for its back row and `host.close` to close that popup. */
+    function skeletonSound(into = detailCont, host = null) {
+        if (!host) {
+            into.add_child(backRow());
+            into.add_child(sep());
+        } else if (host.back) {
+            const b = new St.Button({style_class: 'mac-panel-back mac-panel-item', x_expand: true,
+                child: mkRow('go-previous-symbolic', tr('back', 'Atrás'))});
+            b.connect('clicked', () => host.back());
+            into.add_child(b);
+            into.add_child(sep());
+        }
+        into.add_child(headerRow(tr('sound', 'Sonido'), null));
+        into.add_child(sep());
+        into.add_child(section(tr('output', 'Dispositivos de salida')));
         const listOut = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
-        detailCont.add_child(scrollList(listOut));
-        detailCont.add_child(sep());
-        detailCont.add_child(section(tr('input', 'Dispositivos de entrada')));
+        into.add_child(scrollList(listOut));
+        into.add_child(sep());
+        into.add_child(section(tr('input', 'Dispositivos de entrada')));
         const listIn = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
-        detailCont.add_child(scrollList(listIn));
-        detailCont.add_child(sep());
-        detailCont.add_child(settingsRow('gnome-control-center sound', tr('soundSettings', 'Ajustes de sonido…'), 'mac-chip-blue'));
+        into.add_child(scrollList(listIn));
+        into.add_child(sep());
+        into.add_child(settingsRow('gnome-control-center sound', tr('soundSettings', 'Ajustes de sonido…'), 'mac-chip-blue',
+            host ? () => host.close() : null));
         populateSound(listOut, listIn);
+        if (host)
+            into.connect('destroy', () => soundDisconnect());
     }
 
     /* Sound page. Rows are built ONCE per device and only their mark is
@@ -4728,6 +4745,10 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
      * builders as in the sheet; `host.close()` stands for "back" / "close the
      * menu" and there is no back row. */
     function buildHostedPage(kind, box, host) {
+        if (kind === 'sound') {        // built in, not a registered page
+            skeletonSound(box, host);
+            return true;
+        }
         const builder = pages[kind];
         if (!builder)
             return false;

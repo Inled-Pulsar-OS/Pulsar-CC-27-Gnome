@@ -436,6 +436,14 @@ export class FlyDropWidget {
      * the page was gone afterwards. While a chooser is up the stage grab is
      * let go (the popup stays on screen, the chooser gets the mouse and the
      * keyboard) and it is taken again when the chooser is done. */
+    /* The popup the page is in right now: the pinned button's, else the CC's. */
+    _menu() {
+        const pinned = this._ext._pins?.menuOf('flydrop');
+        if (pinned?.isOpen)
+            return pinned;
+        return this._ext._qs?.menu ?? null;
+    }
+
     async _withChooser(fn) {
         const menu = this._menu();
         let suspended = false;
