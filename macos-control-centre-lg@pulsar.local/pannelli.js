@@ -11,6 +11,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {jiggle} from './jiggle.js';
 import {alive as isAlive, mkRefreshButton} from './flyCommon.js';
+import {pinButton} from './pinned.js';
 
 const NONE = Gio.DBusCallFlags.NONE;
 const EASE = Clutter.AnimationMode.EASE_OUT_QUAD;
@@ -640,6 +641,9 @@ export function crea(ext, h) {
     let detailCont = null;
     let mainKids = null;   // _panel's own children (hidden while a detail is open)
     let gen = 0;
+    /* A list builder is told which run it belongs to: a number (the sheet's gen) or,
+     * for a page hosted in a pinned popup, a function that says whether it is alive. */
+    const stale = (g) => typeof g === 'function' ? !g() : gen !== g;
     let currentKind = null;
     let closing = false;
     let anchor = null;     // actor that triggered opening the detail (used to pivot from it)
@@ -2454,7 +2458,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
          * the bar knows how to build get the button. */
         // FlyDrop / FlyPlay are pinned by this extension itself (pinned.js, keys
         // `pinned-*` of its own schema); the rest by pulsar-menu-bar (`bar-controls`).
-        const own = !!(ext._pins && ext._pins.has(id) && ext._pins.available);
+        const own = !!(ext._pins && ext._pins.has(id));
         if (BAR_PINNABLE.includes(id) || own) {
             const isPinned = () => own ? ext._pins.isPinned(id) : barControls().includes(id);
             const pinned = isPinned();
@@ -3727,12 +3731,24 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         return mkRow(iconName, label, sw, chipClass, glyph);
     }
 
-    function skeletonWifi() {
+    /* Back row of a page: in the sheet the sheet's own; hosted in a pinned popup
+     * (`host`) a back row only when the host has one (the sound pill popup), else none. */
+    function pageBack(into, host) {
+        if (!host) { into.add_child(backRow()); return; }
+        if (!host.back) return;
+        const b = new St.Button({style_class: 'mac-panel-back mac-panel-item', x_expand: true,
+            child: mkRow('go-previous-symbolic', tr('back', 'Atrás'))});
+        b.connect('clicked', () => host.back());
+        into.add_child(b);
+    }
+
+    function skeletonWifi(into = detailCont, host = null) {
         let quiet = true;
+        const live = host ? () => isAlive(list) : null;
         const list = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true, name: 'wifi-list'});
         const refreshList = () => {
-            if (currentKind !== 'wifi' || !detailRoot || !detailRoot.visible) return;
-            populateWifi(list, gen, false).catch(() => {});
+            if (host ? !live() : (currentKind !== 'wifi' || !detailRoot || !detailRoot.visible)) return;
+            populateWifi(list, host ? live : gen, false).catch(() => {});
         };
         const sw = mkSwitch(true, (on) => {
             if (quiet) return;
@@ -3748,7 +3764,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', '/org/freedesktop/NetworkManager',
             'org.freedesktop.NetworkManager', 'WirelessEnabled')
             .then((on) => { sw.checked = !!on; }).catch(() => {}).then(() => { quiet = false; });
-        detailCont.add_child(backRow());
+        pageBack(into, host);
         // Rescan: ask NetworkManager for a fresh scan, give it a moment, re-read.
         const rescan = mkRefreshButton(async () => {
             const wifiDev = await findWifiDev();
@@ -3762,22 +3778,25 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             }
             refreshList();
         }, {minMs: 1200});
-        detailCont.add_child(headerRow('Wi-Fi', sw, rescan));
-        detailCont.add_child(section(tr('networks', 'Redes')));
-        detailCont.add_child(scrollList(list));
-        detailCont.add_child(sep());
-        detailCont.add_child(settingsRow('gnome-control-center wifi', tr('wifiSettings', 'Ajustes de Wi-Fi…'), 'mac-chip-blue'));
+        into.add_child(headerRow('Wi-Fi', sw, host ? rescan : pinButton(ext, 'wifi', rescan)));
+        into.add_child(section(tr('networks', 'Redes')));
+        into.add_child(scrollList(list));
+        into.add_child(sep());
+        into.add_child(settingsRow('gnome-control-center wifi', tr('wifiSettings', 'Ajustes de Wi-Fi…'), 'mac-chip-blue', host ? () => host.close() : null));
+        if (host)
+            timer(140, () => { if (live()) populateWifi(list, live, true).catch(() => {}); return GLib.SOURCE_REMOVE; });
         return list;
     }
 
-    function skeletonBluetooth() {
+    function skeletonBluetooth(into = detailCont, host = null) {
         // BlueZ lives on the SYSTEM bus (not the session bus) and its state is
         // a property of the Adapter1 object, so resolve the adapter path first.
         let quiet = true;
+        const live = host ? () => isAlive(list) : null;
         const list = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true, name: 'bt-list'});
         const refreshList = () => {
-            if (currentKind !== 'bluetooth' || !detailRoot || !detailRoot.visible) return;
-            populateBluetooth(list, gen, false).catch(() => {});
+            if (host ? !live() : (currentKind !== 'bluetooth' || !detailRoot || !detailRoot.visible)) return;
+            populateBluetooth(list, host ? live : gen, false).catch(() => {});
         };
         const sw = mkSwitch(true, (on) => {
             if (quiet) return;
@@ -3806,7 +3825,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         }).then((on) => {
             if (on !== null && on !== undefined) sw.checked = !!on;
         }).catch(() => {}).then(() => { quiet = false; });
-        detailCont.add_child(backRow());
+        pageBack(into, host);
         // Rescan: restart discovery so devices that went away drop out, then re-read.
         const rescan = mkRefreshButton(async () => {
             const p = await findBtAdapter();
@@ -3817,11 +3836,18 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             }
             refreshList();
         }, {minMs: 1200});
-        detailCont.add_child(headerRow('Bluetooth', sw, rescan));
-        detailCont.add_child(section(tr('devices', 'Dispositivos')));
-        detailCont.add_child(scrollList(list));
-        detailCont.add_child(sep());
-        detailCont.add_child(settingsRow('gnome-control-center bluetooth', tr('btSettings', 'Ajustes de Bluetooth…'), 'mac-chip-blue'));
+        into.add_child(headerRow('Bluetooth', sw, host ? rescan : pinButton(ext, 'bluetooth', rescan)));
+        into.add_child(section(tr('devices', 'Dispositivos')));
+        into.add_child(scrollList(list));
+        into.add_child(sep());
+        into.add_child(settingsRow('gnome-control-center bluetooth', tr('btSettings', 'Ajustes de Bluetooth…'), 'mac-chip-blue', host ? () => host.close() : null));
+        if (host) {
+            startBtDiscovery();
+            into.connect('destroy', () => { if (currentKind !== 'bluetooth') stopBtDiscovery(); });
+            timer(140, () => { if (live()) populateBluetooth(list, live, true).catch(() => {}); return GLib.SOURCE_REMOVE; });
+            for (const t of [1500, 3000, 6000, 10000])
+                timer(t, () => { if (live()) populateBluetooth(list, live, false).catch(() => {}); return GLib.SOURCE_REMOVE; });
+        }
         return list;
     }
 
@@ -3839,7 +3865,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             into.add_child(b);
             into.add_child(sep());
         }
-        into.add_child(headerRow(tr('sound', 'Sonido'), null));
+        into.add_child(headerRow(tr('sound', 'Sonido'), null, host ? null : pinButton(ext, 'sound', null)));
         into.add_child(sep());
         into.add_child(section(tr('output', 'Dispositivos de salida')));
         const listOut = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
@@ -3970,12 +3996,13 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         }
     }
 
-    function skeletonSimple(title, extra) {
-        detailCont.add_child(backRow());
-        detailCont.add_child(sep());
-        detailCont.add_child(headerRow(title, null));
-        detailCont.add_child(sep());
-        if (extra) extra();
+    function skeletonSimple(title, extra, into = detailCont, host = null, pinId = null) {
+        pageBack(into, host);
+        if (!host || host.back)
+            into.add_child(sep());
+        into.add_child(headerRow(title, null, host || !pinId ? null : pinButton(ext, pinId, null)));
+        into.add_child(sep());
+        if (extra) extra(into, host);
     }
 
     async function findWifiDev() {
@@ -4012,7 +4039,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                     if (pget(d, 'DeviceType') === 2) { wifiDev = p; break; }
                 } catch (e) {}
             }
-            if (gen !== myGen) return;
+            if (stale(myGen)) return;
             if (!wifiDev) { clearChildren(list); list.add_child(infoRow(tr('noWifiDev', 'No Wi-Fi device found.'))); return; }
             const w = (await dbusCall(Gio.DBus.system, NM, wifiDev, 'org.freedesktop.DBus.Properties', 'GetAll',
                 new GLib.Variant('(s)', ['org.freedesktop.NetworkManager.Device.Wireless'])))?.deepUnpack()[0] || {};
@@ -4027,10 +4054,10 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 } catch (e) {}
             }
             rows.sort((x, y) => (y.strength - x.strength) || x.ssid.localeCompare(y.ssid));
-            if (gen !== myGen) return;
+            if (stale(myGen)) return;
             if (!rows.length) { clearChildren(list); list.add_child(infoRow(tr('noNetworks', 'No networks found.'))); return; }
             if (!animate && listBusy(list)) {
-                timer(250, () => { if (gen === myGen) populateWifi(list, myGen, false).catch(() => {}); return GLib.SOURCE_REMOVE; });
+                timer(250, () => { if (!stale(myGen)) populateWifi(list, myGen, false).catch(() => {}); return GLib.SOURCE_REMOVE; });
                 return;
             }
             // Clear right before repopulating (synchronously) so a refresh never
@@ -4054,7 +4081,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 addRowStaggered(list, b, ri++, myGen, animate);
             }
         } catch (e) {
-            if (gen !== myGen) return;
+            if (stale(myGen)) return;
             warn(`populate Wi-Fi failed (NetworkManager absent?): ${e && (e.message || e)}`);
             clearChildren(list);
             list.add_child(infoRow(tr('noNM', 'NetworkManager not available.')));
@@ -4065,7 +4092,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         try {
             const res = await dbusCall(Gio.DBus.system, 'org.bluez', '/', 'org.freedesktop.DBus.ObjectManager', 'GetManagedObjects');
             const objs = res?.deepUnpack()[0] || {};
-            if (gen !== myGen) return;
+            if (stale(myGen)) return;
             const devices = [];
             for (const path of Object.keys(objs)) {
                 const d = objs[path];
@@ -4082,10 +4109,10 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             }
             // Paired/connected devices first, then the rest by name.
             devices.sort((x, y) => (y.connected - x.connected) || (y.paired - x.paired) || x.name.localeCompare(y.name));
-            if (gen !== myGen) return;
+            if (stale(myGen)) return;
             if (!devices.length) { clearChildren(list); list.add_child(infoRow(tr('noBt', 'No Bluetooth devices.'))); return; }
             if (!animate && listBusy(list)) {
-                timer(250, () => { if (gen === myGen) populateBluetooth(list, myGen, false).catch(() => {}); return GLib.SOURCE_REMOVE; });
+                timer(250, () => { if (!stale(myGen)) populateBluetooth(list, myGen, false).catch(() => {}); return GLib.SOURCE_REMOVE; });
                 return;
             }
             // Clear right before repopulating (synchronously) to avoid a flash of
@@ -4106,7 +4133,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                             syncMainTiles();
                             // Reflect the new "Connected/Paired" state in the list.
                             timer(1500, () => {
-                                if (gen === myGen) populateBluetooth(list, myGen, false).catch(() => {});
+                                if (!stale(myGen)) populateBluetooth(list, myGen, false).catch(() => {});
                                 return GLib.SOURCE_REMOVE;
                             });
                         })
@@ -4115,7 +4142,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 addRowStaggered(list, b, ri++, myGen, animate);
             }
         } catch (e) {
-            if (gen !== myGen) return;
+            if (stale(myGen)) return;
             warn(`populate Bluetooth failed (BlueZ absent?): ${e && (e.message || e)}`);
             clearChildren(list);
             list.add_child(infoRow(tr('noBlueZ', 'BlueZ not available.')));
@@ -4143,7 +4170,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     const ROW_MAX_WAIT = 420; // cap, so a very long list does not crawl for seconds
     function addRowStaggered(list, row, i, myGen, animate) {
         const put = () => {
-            if (gen !== myGen) return;
+            if (stale(myGen)) return;
             try {
                 if (animate) {
                     row.opacity = 0;
@@ -4265,6 +4292,50 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         for (const k of (refreshMainKids() || [])) { try { k.show(); } catch (e) {} }
     }
 
+    /* Built-in pages that are just a few rows: kind -> [title, body(into, host)]. */
+    const SIMPLE_PAGES = {
+        display: [() => tr('display', 'Pantalla'), (into, host) => {
+            const nightOn = !!(ext._colorSettings && ext._colorSettings.get_boolean('night-light-enabled'));
+            // The sun sets (and the moon rises) when night light is enabled.
+            const sun = makeGlyph('sun', 16, h, 'mac-panel-icon');
+            sun.set(nightOn, false);
+            const night = mkSwitch(nightOn, (on) => {
+                try { ext._colorSettings && ext._colorSettings.set_boolean('night-light-enabled', on); } catch (e) {}
+                sun.set(on, true);
+                syncTile('sun', true, on);
+                syncMainTiles();
+            });
+            into.add_child(switchRow('weather-clear-night-symbolic', 'mac-chip-orange', tr('night', 'Modo nocturno'), night, sun));
+            into.add_child(sep());
+            into.add_child(settingsRow('gnome-control-center display', tr('displaySettings', 'Ajustes de pantalla…'), 'mac-chip-orange', host ? () => host.close() : null));
+    }],
+        focus: [() => tr('focus', 'Concentración'), (into, host) => {
+            const dndOn = !!(ext._notifSettings && !ext._notifSettings.get_boolean('show-banners'));
+            // The moon tips over when Do Not Disturb is switched on.
+            const moong = makeGlyph('moon', 16, h, 'mac-panel-icon');
+            moong.set(dndOn, false);
+            const sw = mkSwitch(dndOn, (on) => {
+                try { ext._notifSettings && ext._notifSettings.set_boolean('show-banners', !on); } catch (e) {}
+                moong.set(on, true);
+                syncTile('moon', true, on);
+                syncMainTiles();
+            });
+            into.add_child(switchRow('notifications-disabled-symbolic', 'mac-chip-purple', tr('dndShort', 'No molestar'), sw, moong));
+            into.add_child(sep());
+            into.add_child(settingsRow('gnome-control-center notifications', tr('notifSettings', 'Ajustes de notificaciones…'), 'mac-chip-purple', host ? () => host.close() : null));
+    }],
+        ethernet: [() => 'Ethernet', (into, host) => {
+            const isConnected = !!(ext._ethernet && ext._ethernet._bubble && ext._ethernet._bubble.has_style_pseudo_class('checked'));
+            const ifaceLabel = (ext._ethernet && ext._ethernet._sub && ext._ethernet._sub.text) ? ext._ethernet._sub.text : 'Ethernet';
+            const sw = mkSwitch(isConnected, () => {
+                ext._toggleEthernet();
+            });
+            into.add_child(switchRow('network-wired-symbolic', 'mac-chip-blue', isConnected ? `Connected (${ifaceLabel})` : 'Wired Ethernet', sw));
+            into.add_child(sep());
+            into.add_child(settingsRow('gnome-control-center network', tr('netSettings', 'Network Settings…'), 'mac-chip-blue', host ? () => host.close() : null));
+    }],
+    };
+
     function open(kind, a) {
         try {
             if (closing) return true;
@@ -4286,46 +4357,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             if (kind === 'wifi') list = skeletonWifi();
             else if (kind === 'bluetooth') list = skeletonBluetooth();
             else if (kind === 'sound') skeletonSound();
-            else if (kind === 'display') skeletonSimple(tr('display', 'Pantalla'), () => {
-                const nightOn = !!(ext._colorSettings && ext._colorSettings.get_boolean('night-light-enabled'));
-                // The sun sets (and the moon rises) when night light is enabled.
-                const sun = makeGlyph('sun', 16, h, 'mac-panel-icon');
-                sun.set(nightOn, false);
-                const night = mkSwitch(nightOn, (on) => {
-                    try { ext._colorSettings && ext._colorSettings.set_boolean('night-light-enabled', on); } catch (e) {}
-                    sun.set(on, true);
-                    syncTile('sun', true, on);
-                    syncMainTiles();
-                });
-                detailCont.add_child(switchRow('weather-clear-night-symbolic', 'mac-chip-orange', tr('night', 'Modo nocturno'), night, sun));
-                detailCont.add_child(sep());
-                detailCont.add_child(settingsRow('gnome-control-center display', tr('displaySettings', 'Ajustes de pantalla…'), 'mac-chip-orange'));
-            });
-            else if (kind === 'focus') skeletonSimple(tr('focus', 'Concentración'), () => {
-                const dndOn = !!(ext._notifSettings && !ext._notifSettings.get_boolean('show-banners'));
-                // The moon tips over when Do Not Disturb is switched on.
-                const moong = makeGlyph('moon', 16, h, 'mac-panel-icon');
-                moong.set(dndOn, false);
-                const sw = mkSwitch(dndOn, (on) => {
-                    try { ext._notifSettings && ext._notifSettings.set_boolean('show-banners', !on); } catch (e) {}
-                    moong.set(on, true);
-                    syncTile('moon', true, on);
-                    syncMainTiles();
-                });
-                detailCont.add_child(switchRow('notifications-disabled-symbolic', 'mac-chip-purple', tr('dndShort', 'No molestar'), sw, moong));
-                detailCont.add_child(sep());
-                detailCont.add_child(settingsRow('gnome-control-center notifications', tr('notifSettings', 'Ajustes de notificaciones…'), 'mac-chip-purple'));
-            });
-            else if (kind === 'ethernet') skeletonSimple('Ethernet', () => {
-                const isConnected = !!(ext._ethernet && ext._ethernet._bubble && ext._ethernet._bubble.has_style_pseudo_class('checked'));
-                const ifaceLabel = (ext._ethernet && ext._ethernet._sub && ext._ethernet._sub.text) ? ext._ethernet._sub.text : 'Ethernet';
-                const sw = mkSwitch(isConnected, () => {
-                    ext._toggleEthernet();
-                });
-                detailCont.add_child(switchRow('network-wired-symbolic', 'mac-chip-blue', isConnected ? `Connected (${ifaceLabel})` : 'Wired Ethernet', sw));
-                detailCont.add_child(sep());
-                detailCont.add_child(settingsRow('gnome-control-center network', tr('netSettings', 'Network Settings…'), 'mac-chip-blue'));
-            });
+            else if (SIMPLE_PAGES[kind]) skeletonSimple(SIMPLE_PAGES[kind][0](), SIMPLE_PAGES[kind][1], detailCont, null, kind);
             else if (pages[kind]) {
                 /* A page that another module registered (FlyDrop, FlyPlay): it
                  * fills the sheet with the same rows the built-in ones use. A
@@ -4353,7 +4385,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             if (kind === 'bluetooth') startBtDiscovery();
             swapIn(null);
             timer(140, () => {
-                if (gen !== myGen) return GLib.SOURCE_REMOVE;
+                if (stale(myGen)) return GLib.SOURCE_REMOVE;
                 if (kind === 'wifi') {
                     populateWifi(list, myGen, true).catch(e => fail(e, 'wifi'));
                 } else if (kind === 'bluetooth') {
@@ -4363,7 +4395,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                     // otherwise the panel sat on "No Bluetooth devices".
                     for (const t of [1500, 3000, 6000, 10000]) {
                         timer(t, () => {
-                            if (gen === myGen && currentKind === 'bluetooth' && detailRoot && detailRoot.visible)
+                            if (!stale(myGen) && currentKind === 'bluetooth' && detailRoot && detailRoot.visible)
                                 populateBluetooth(list, myGen, false).catch(() => {});
                             return GLib.SOURCE_REMOVE;
                         });
@@ -4747,6 +4779,12 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     function buildHostedPage(kind, box, host) {
         if (kind === 'sound') {        // built in, not a registered page
             skeletonSound(box, host);
+            return true;
+        }
+        if (kind === 'wifi') { skeletonWifi(box, host); return true; }
+        if (kind === 'bluetooth') { skeletonBluetooth(box, host); return true; }
+        if (SIMPLE_PAGES[kind]) {
+            skeletonSimple(SIMPLE_PAGES[kind][0](), SIMPLE_PAGES[kind][1], box, host);
             return true;
         }
         const builder = pages[kind];

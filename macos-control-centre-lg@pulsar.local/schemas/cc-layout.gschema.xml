@@ -24,5 +24,10 @@
       <summary>FlyPlay in the top bar</summary>
       <description>Show FlyPlay as an icon of its own in the top bar ("Show in Menu Bar").</description>
     </key>
+    <key name="pinned-modules" type="as">
+      <default>[]</default>
+      <summary>Other modules in the top bar</summary>
+      <description>Ids of further Control Center pages (wifi, bluetooth, ethernet) shown as icons of their own in the top bar ("Show in Menu Bar"). FlyDrop and FlyPlay keep their own boolean keys.</description>
+    </key>
   </schema>
 </schemalist>

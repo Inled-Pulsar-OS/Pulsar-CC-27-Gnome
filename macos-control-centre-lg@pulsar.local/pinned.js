@@ -38,7 +38,17 @@ const DEFS = {
         title: 'FlyDrop', widget: '_flyDrop'},
     flyplay: {key: 'pinned-flyplay', role: 'pulsar-cc-flyplay', icon: 'flyplay-symbolic',
         title: 'FlyPlay', widget: '_flyPlay'},
+    // Built-in pages: kept in the `pinned-modules` list, the icon is a theme one.
+    wifi: {list: true, role: 'pulsar-cc-wifi', iconName: 'network-wireless-symbolic', title: 'Wi-Fi'},
+    bluetooth: {list: true, role: 'pulsar-cc-bluetooth', iconName: 'bluetooth-active-symbolic', title: 'Bluetooth'},
+    ethernet: {list: true, role: 'pulsar-cc-ethernet', iconName: 'network-wired-symbolic', title: 'Ethernet'},
 };
+const LIST_KEY = 'pinned-modules';
+/* Controls that pulsar-menu-bar builds (its `bar-controls` list in the
+ * liquidglass-widgets schema): the pin control of their pages writes there. */
+const BAR_IDS = ['sound', 'mic', 'display', 'dark', 'night', 'focus'];
+const BAR_SCHEMA = 'org.gnome.shell.extensions.liquidglass-widgets';
+const BAR_KEY = 'bar-controls';
 
 /* The popup of a hosted page has no frame of its own: the glass is the popup's
  * (rounded like the Control Center sheet), the page inside is transparent.
@@ -68,9 +78,11 @@ class PinButton extends PanelMenu.Button {
         this._emptyTimer = 0;
 
         const ext = mgr.ext;
-        const file = Gio.File.new_for_path(`${ext.path}/icons/${DEFS[id].icon}.svg`);
+        const def = DEFS[id];
+        const iconProps = def.iconName ? {icon_name: def.iconName}
+            : {gicon: new Gio.FileIcon({file: Gio.File.new_for_path(`${ext.path}/icons/${def.icon}.svg`)})};
         this._icon = new St.Icon({
-            gicon: new Gio.FileIcon({file}),
+            ...iconProps,
             style_class: 'system-status-icon mac-pin-icon',
             y_align: Clutter.ActorAlign.CENTER,
         });
@@ -170,17 +182,27 @@ export class PinManager {
             const src = Gio.SettingsSchemaSource.new_from_directory(`${ext.path}/schemas`,
                 Gio.SettingsSchemaSource.get_default(), false);
             const schema = src.lookup(SCHEMA_ID, true);
-            if (schema && Object.values(DEFS).every(d => schema.has_key(d.key)))
+            if (schema && Object.values(DEFS).every(d => d.list ? schema.has_key(LIST_KEY) : schema.has_key(d.key)))
                 this._settings = new Gio.Settings({settings_schema: schema});
         } catch (e) {
             console.warn(`macos-cc: pin settings unavailable: ${e}`);
         }
         if (this._settings) {
             this._sid = this._settings.connect('changed', (_s, key) => {
-                if (Object.values(DEFS).some(d => d.key === key))
+                if (key === LIST_KEY || Object.values(DEFS).some(d => d.key === key))
                     this._sync();
             });
         }
+        // pulsar-menu-bar's list: only to keep the pin controls in step.
+        try {
+            const bs = Gio.SettingsSchemaSource.get_default()?.lookup(BAR_SCHEMA, true);
+            if (bs?.has_key(BAR_KEY)) {
+                this._bar = new Gio.Settings({settings_schema: bs});
+                this._barSid = this._bar.connect(`changed::${BAR_KEY}`, () => {
+                    for (const cb of [...this._listeners]) cb();
+                });
+            }
+        } catch (e) { this._bar = null; }
         this._sync();
     }
 
@@ -188,16 +210,36 @@ export class PinManager {
         return !!this._settings;
     }
 
+    /* Can this module be pinned? Own pages (FlyDrop, FlyPlay, Wi-Fi, ...) and
+     * the controls pulsar-menu-bar knows (sound, display, ...). */
     has(id) {
-        return id in DEFS;
+        return (id in DEFS && !!this._settings) || (BAR_IDS.includes(id) && !!this._bar);
     }
 
     isPinned(id) {
-        try { return !!this._settings?.get_boolean(DEFS[id].key); } catch (e) { return false; }
+        try {
+            if (!(id in DEFS))
+                return !!this._bar?.get_strv(BAR_KEY).includes(id);
+            const d = DEFS[id];
+            return d.list ? this._settings.get_strv(LIST_KEY).includes(id) : !!this._settings.get_boolean(d.key);
+        } catch (e) { return false; }
     }
 
     set(id, on) {
-        try { this._settings?.set_boolean(DEFS[id].key, !!on); } catch (e) {
+        try {
+            if (!(id in DEFS)) {
+                const cur = this._bar.get_strv(BAR_KEY).filter(x => x !== id);
+                this._bar.set_strv(BAR_KEY, on ? [...cur, id] : cur);
+                return;
+            }
+            const d = DEFS[id];
+            if (d.list) {
+                const cur = this._settings.get_strv(LIST_KEY).filter(x => x !== id);
+                this._settings.set_strv(LIST_KEY, on ? [...cur, id] : cur);
+            } else {
+                this._settings.set_boolean(d.key, !!on);
+            }
+        } catch (e) {
             console.warn(`macos-cc: cannot pin ${id}: ${e}`);
         }
     }
@@ -218,7 +260,7 @@ export class PinManager {
         const b = this._buttons.get(id);
         if (!b)
             return false;
-        const w = this.ext[DEFS[id].widget];
+        const w = DEFS[id].widget ? this.ext[DEFS[id].widget] : null;
         if (b.menu.isOpen) {
             w?._view?.setMode?.(mode ?? 'main');
             return true;
@@ -235,7 +277,7 @@ export class PinManager {
         if (!b)
             return;
         let on = false;
-        try { on = !!this.ext[DEFS[id].widget]?.isActive?.(); } catch (e) { /* not ready */ }
+        try { on = !!this.ext[DEFS[id].widget ?? '']?.isActive?.(); } catch (e) { /* not ready */ }
         b.setActive(on);
     }
 
@@ -299,6 +341,9 @@ export class PinManager {
         if (this._settings && this._sid)
             this._settings.disconnect(this._sid);
         this._sid = 0;
+        if (this._bar && this._barSid)
+            this._bar.disconnect(this._barSid);
+        this._bar = null;
         this._settings = null;
         this._listeners.clear();
         for (const b of this._buttons.values()) {
@@ -313,7 +358,7 @@ export class PinManager {
  * not available. */
 export function pinButton(ext, id, extra = null) {
     const pins = ext._pins;
-    if (!pins?.available)
+    if (!pins?.has(id))
         return extra;
     const row = new St.BoxLayout({style_class: 'mac-pin-extra', y_align: Clutter.ActorAlign.CENTER});
     if (extra)
