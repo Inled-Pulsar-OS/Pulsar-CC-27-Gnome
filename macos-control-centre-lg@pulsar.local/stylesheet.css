@@ -643,9 +643,8 @@
     /* The photo leaves a small gap between the title and the second line. */
     margin-top: 2px;
 }
-/* No accent tint on the glyphs: an enabled disc is white, so its glyph must be
-   near-black (white-on-white would vanish); every other glyph is white. This is
-   the "remove the colours" look the reference has — monochrome only. */
+/* Active glyphs: near-black by default, then overridden below by the accent
+   palette for the main grid. Off glyphs stay white. */
 .mac-bubble:checked .mac-icon,
 .mac-bubble:active .mac-icon { color: #1c1c1e; }
 .mac-focus .mac-bubble:checked,
@@ -655,6 +654,25 @@
 }
 .mac-focus .mac-bubble:checked .mac-icon,
 .mac-focus .mac-bubble:active .mac-icon { color: #1c1c1e; }
+/* Active glyphs in the main grid (no detail sheet open) take the system accent
+   colour instead of near-black. Only the pill bubbles (Wi-Fi, Bluetooth, Night
+   Shift) follow the accent; the standalone round buttons (Dark Mode etc.) keep
+   their near-black glyph, and Do Not Disturb is always purple when active. Off
+   controls keep their white glyph, and the white disc around an active glyph is
+   unchanged. pannelli.js puts one `mac-accent-<name>` class on the `.mac-cc`
+   root, so changing the accent in Settings is a single class swap. */
+.mac-cc.mac-accent-blue .mac-bubble:checked .mac-icon { color: #007aff; }
+.mac-cc.mac-accent-teal .mac-bubble:checked .mac-icon { color: #30b0c7; }
+.mac-cc.mac-accent-green .mac-bubble:checked .mac-icon { color: #34c759; }
+.mac-cc.mac-accent-yellow .mac-bubble:checked .mac-icon { color: #ffcc00; }
+.mac-cc.mac-accent-orange .mac-bubble:checked .mac-icon { color: #ff9500; }
+.mac-cc.mac-accent-red .mac-bubble:checked .mac-icon { color: #ff3b30; }
+.mac-cc.mac-accent-pink .mac-bubble:checked .mac-icon { color: #ff2d55; }
+.mac-cc.mac-accent-purple .mac-bubble:checked .mac-icon { color: #af52de; }
+.mac-cc.mac-accent-slate .mac-bubble:checked .mac-icon { color: #8e8e93; }
+/* Do Not Disturb: always purple when active, whatever the system accent. */
+.mac-cc .mac-focus .mac-bubble:checked .mac-icon { color: #af52de; }
+
 
 .mac-media {
     width: 153px; min-width: 153px; max-width: 153px;
