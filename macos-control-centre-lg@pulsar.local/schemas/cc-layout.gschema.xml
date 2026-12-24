@@ -39,9 +39,9 @@
       <description>Blur strength of the Mac Control Center glass (Liquid Glass quick-settings blur radius).</description>
     </key>
     <key name="tile-hover-scale" type="b">
-      <default>false</default>
+      <default>true</default>
       <summary>Enlarge tiles on hover</summary>
-      <description>Enlarge the tile under the pointer slightly while the Control Center is closed and no detail panel is open. Like macOS 27. Off by default because scaling the glass tile repaints Liquid Glass every frame. Applies immediately.</description>
+      <description>Enlarge the tile under the pointer slightly while the Control Center is closed and no detail panel is open. Like macOS 27. Follows the pointer smoothly. Applies immediately.</description>
     </key>
     <key name="anim-pulsar" type="s">
       <default>''</default>

@@ -1209,8 +1209,8 @@ export function crea(ext, h) {
 
     /* Optional slight enlargement of the main-grid tile under the pointer
      * (the macOS 27 hover cue), active only while no detail sheet is open. */
-    const HOVER_SCALE = 1.04;
-    let tileHoverOn = false;
+    const HOVER_SCALE = 1.035;
+    let tileHoverOn = true;
     let hoverWatchId = 0;
 
     // Chain from the pressed tile up to the block directly under the panel:
@@ -1444,9 +1444,10 @@ export function crea(ext, h) {
             }
         } catch (e) {}
     }
-    function syncHoverZoom(sheetUp) {
+    function syncHoverZoom() {
         if (!grid || !grid.get_parent() || morphBusy)
             return;
+        const sheetUp = !!(detailRoot?.visible && detailRoot?.mapped);
         let ptr = null;
         try { ptr = global.get_pointer(); } catch (e) {}
         const now = GLib.get_monotonic_time() / 1000;
@@ -1475,24 +1476,33 @@ export function crea(ext, h) {
             }
             if (a._macPressed || a._macEntering || a._jellyJiggle || drag || tug)
                 continue;
-            if (a._macHoverWait && now < a._macHoverWait) {
-                a._macHoverZoom = false;
+            if (a._macHoverWait && now < a._macHoverWait)
                 continue;
-            }
             const target = on ? HOVER_SCALE : 1;
             const cur = Number.isFinite(a.scale_x) ? a.scale_x : 1;
             if (a._macHoverZoom === on) {
-                // A press or click left the pod at scale 1: restore the hover
-                // scale once the pointer is still on it, or settle it back.
                 if (Math.abs(cur - target) <= 0.02)
+                    continue;
+                let trans = null;
+                try {
+                    trans = typeof a.get_transition === 'function'
+                        ? a.get_transition('scale_x') : null;
+                } catch (e) {}
+                if (trans)
+                    continue;
+                // Only a press or click can leave a hovered pod at scale 1:
+                // restore the hover scale once it is free again, never on the
+                // way back out (that transition is handled above).
+                if (!on || now - (a._macHoverAt || 0) < 240)
                     continue;
             }
             a._macHoverZoom = on;
+            a._macHoverAt = now;
             if (Math.abs(cur - target) <= 0.0005)
                 continue;
             try { a.set_pivot_point(0.5, 0.5); } catch (e) {}
             a.remove_all_transitions?.();
-            a.ease({scale_x: target, scale_y: target, duration: 140, mode: EASE});
+            a.ease({scale_x: target, scale_y: target, duration: 180, mode: EASE});
         }
     }
     function refrescaVetro() {
@@ -6288,6 +6298,25 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 walk(ext._panel);
         } catch (e) { fail(e, 'togGLassen'); }
     }
+    /* Smooth hover follow at ~30 Hz: the 120 ms glass ticker was too coarse
+     * and made the enlargement look delayed and choppy. */
+    let hoverTick = 0;
+    GLib.timeout_add(GLib.PRIORITY_DEFAULT, 33, () => {
+        try {
+            if (ext._panel) {
+                const gone = typeof ext._panel.is_destroyed === 'function'
+                    ? ext._panel.is_destroyed()
+                    : ext._panel.is_destroyed === true;
+                if (gone)
+                    return GLib.SOURCE_REMOVE;
+            } else if (++hoverTick > 60) {
+                return GLib.SOURCE_REMOVE;
+            }
+            syncHoverZoom();
+        } catch (e) { fail(e, 'hover ticker'); }
+        return GLib.SOURCE_CONTINUE;
+    });
+
     let vetroTick = 0;
     GLib.timeout_add(GLib.PRIORITY_DEFAULT, 120, () => {
         try {
@@ -6307,7 +6336,6 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             const sheetUp = !!(detailRoot?.visible && detailRoot?.mapped);
             if (!morphBusy)
                 togGLassen(!sheetUp);
-            syncHoverZoom(sheetUp);
         } catch (e) { fail(e, 'vetro ticker'); }
         return GLib.SOURCE_CONTINUE;
     });
