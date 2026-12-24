@@ -1210,7 +1210,7 @@ export function crea(ext, h) {
     /* Optional slight enlargement of the main-grid tile under the pointer
      * (the macOS 27 hover cue), active only while no detail sheet is open. */
     const HOVER_SCALE = 1.04;
-    let tileHoverOn = true;
+    let tileHoverOn = false;
     let hoverWatchId = 0;
 
     // Chain from the pressed tile up to the block directly under the panel:

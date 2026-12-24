@@ -74,7 +74,7 @@ export default class MacControlCentrePreferences extends ExtensionPreferences {
 
         const hoverRow = new Adw.SwitchRow({
             title: 'Ingrandimento tile al passaggio',
-            subtitle: 'Ingrandisce leggermente il tile sotto il puntatore quando il Centro di Controllo è chiuso (nessun pannello aperto). Si applica subito.',
+            subtitle: 'Ingrandisce leggermente il tile sotto il puntatore quando il Centro di Controllo è chiuso (nessun pannello aperto). Spento di default: attivalo se vuoi, può pesare sul vetro. Si applica subito.',
         });
         hoverRow.active = settings.get_boolean('tile-hover-scale');
         hoverRow.connect('notify::active', () => {
