@@ -14,5 +14,39 @@
       <summary>Control Center layout</summary>
       <description>JSON list of {id, span}. Order is the packing order; span 1 draws a block as a circle, span 2 as a pill (only the toggles can change). An id that is absent is removed from the grid.</description>
     </key>
+    <key name="style" type="s">
+      <choices>
+        <choice value="pulsar"/>
+        <choice value="mac"/>
+      </choices>
+      <default>'pulsar'</default>
+      <summary>Graphic style</summary>
+      <description>pulsar = PulsarOS original graphics; mac = Mac graphic preset.</description>
+    </key>
+    <key name="animation" type="s">
+      <choices>
+        <choice value="pulsar"/>
+        <choice value="mac"/>
+      </choices>
+      <default>'pulsar'</default>
+      <summary>Animation style</summary>
+      <description>pulsar = PulsarOS original animations; mac = Mac style animations.</description>
+    </key>
+    <key name="blur-radius" type="i">
+      <range min="0" max="24"/>
+      <default>6</default>
+      <summary>Glass blur radius</summary>
+      <description>Blur strength of the Mac Control Center glass (Liquid Glass quick-settings blur radius).</description>
+    </key>
+    <key name="tile-hover-scale" type="b">
+      <default>true</default>
+      <summary>Enlarge tiles on hover</summary>
+      <description>Enlarge the tile under the pointer slightly while the Control Center is closed and no detail panel is open. Like macOS 27. Applies immediately.</description>
+    </key>
+    <key name="anim-pulsar" type="s">
+      <default>''</default>
+      <summary>Saved PulsarOS animation profile</summary>
+      <description>JSON backup of animazione.json while the Mac animation preset is active.</description>
+    </key>
   </schema>
 </schemalist>

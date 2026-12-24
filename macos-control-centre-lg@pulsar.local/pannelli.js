@@ -7,7 +7,8 @@ import Cairo from 'gi://cairo';
 import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
+import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js';
 
 import {jiggle} from './jiggle.js';
 
@@ -181,23 +182,683 @@ function mkRow(iconName, label, right, chipClass, glyph) {
 }
 
 /* macOS-style switch: a pill track plus a knob child that slides on toggle.
- * (St.Switch does not exist in this GNOME 50 build, so we build it by hand.) */
+ * (St.Switch does not exist in this GNOME build, so we build it by hand.)
+ * PulsarOS graphics: unchanged original widget. */
 const SWITCH_W = 40, SWITCH_KNOB = 18, SWITCH_PAD = 2;
 function mkSwitch(on, onChange) {
-    /* The shell's own switch (the one the theme restyles for every popup menu),
-     * not a hand-drawn track. It is a plain actor, so a toggle button around it
-     * brings the click and the `checked` state the callers already use. */
     const track = new St.Button({
-        toggle_mode: true, checked: !!on, style_class: 'mac-switch-native',
+        toggle_mode: true, checked: !!on, style_class: 'mac-switch',
         x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER, can_focus: true,
     });
-    const native = new PopupMenu.Switch(!!on);
-    track.set_child(native);
+    const knob = new St.Widget({
+        style_class: 'mac-switch-knob', y: SWITCH_PAD,
+        x: on ? (SWITCH_W - SWITCH_KNOB - SWITCH_PAD) : SWITCH_PAD,
+    });
+    track.add_child(knob);
+    const place = (animate) => {
+        const tx = track.checked ? (SWITCH_W - SWITCH_KNOB - SWITCH_PAD) : SWITCH_PAD;
+        if (animate) knob.ease({x: tx, duration: 160, mode: EASE});
+        else knob.x = tx;
+    };
     track.connect('notify::checked', () => {
-        try { native.state = track.checked; } catch (e) {}
+        place(true);
         try { onChange && onChange(track.checked); } catch (e) {}
     });
+    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => { place(false); return GLib.SOURCE_REMOVE; });
     return track;
+}
+
+/* Liquid-glass capsule drawn in Cairo, like range_draw_glass of the GTK
+ * patch: a translucent body (optional), two narrow reflections just inside
+ * the top and bottom edges (the "bloom"), and an optional dark rim. The
+ * slider capsule keeps body/border/shadow in CSS and only gets the blooms;
+ * the pressed switch knob gets the whole glass. */
+function _jellyCapsulePath(cr, x, y, w, h, r) {
+    r = Math.max(0, Math.min(r, w / 2, h / 2));
+    cr.newPath();
+    cr.arc(x + w - r, y + r, r, -Math.PI / 2, 0);
+    cr.arc(x + w - r, y + h - r, r, 0, Math.PI / 2);
+    cr.arc(x + r, y + h - r, r, Math.PI / 2, Math.PI);
+    cr.arc(x + r, y + r, r, Math.PI, 1.5 * Math.PI);
+    cr.closePath();
+}
+function mkJellyGlassArt(w, h, opts = {}) {
+    const body = !!opts.body;
+    const rim = !!opts.rim;
+    const liquid = !!opts.liquid;
+    const trackPx = opts.trackPx ?? 6;
+    const lc = opts.color ?? [1, 1, 1];
+    const area = new St.DrawingArea({
+        style_class: 'mac-jelly-art',
+        width: w, height: h,
+        reactive: false, can_focus: false,
+    });
+    area.connect('repaint', () => {
+        let cr = null;
+        try { cr = area.get_context(); } catch (e) { return; }
+        try {
+            const [sw, sh] = area.get_surface_size();
+            if (sw < 4 || sh < 4) {
+                cr.$dispose();
+                return;
+            }
+            if (body) {
+                cr.save();
+                _jellyCapsulePath(cr, 0, 0, sw, sh, Math.min(sw, sh) * 0.48);
+                cr.clip();
+                cr.setSourceRGBA(1, 1, 1, 0.11);
+                cr.paint();
+                cr.restore();
+            }
+            // Bloom bands live strictly inside the pill, inset like the patch.
+            const inset = Math.max(1.6, Math.min(4.0, sh * 0.11));
+            const band = Math.max(2.0, sh * 0.20);
+            cr.save();
+            _jellyCapsulePath(cr, inset, inset, sw - inset * 2, sh - inset * 2,
+                Math.min(sw, sh) * 0.48);
+            cr.clip();
+            let g = new Cairo.LinearGradient(0, inset, 0, inset + band);
+            g.addColorStopRGBA(0.0, 1, 1, 1, 0.52);
+            g.addColorStopRGBA(0.45, 1, 1, 1, 0.14);
+            g.addColorStopRGBA(1.0, 1, 1, 1, 0.0);
+            cr.rectangle(0, inset, sw, band);
+            cr.setSource(g);
+            cr.fill();
+            g = new Cairo.LinearGradient(0, sh - inset - band, 0, sh - inset);
+            g.addColorStopRGBA(0.0, 1, 1, 1, 0.0);
+            g.addColorStopRGBA(0.55, 1, 1, 1, 0.10);
+            g.addColorStopRGBA(1.0, 1, 1, 1, 0.46);
+            cr.rectangle(0, sh - inset - band, sw, band);
+            cr.setSource(g);
+            cr.fill();
+            cr.restore();
+            if (liquid) {
+                // The slider line inside the capsule: the same 80x52 liquid as
+                // the GTK patch _gtk_pulsar_draw_glass_liquid, in white. It
+                // makes the active line flare in a V at the left rim and end
+                // in a thick round bar inside the glass. Clipped inset 2px.
+                cr.save();
+                const li = 2;
+                _jellyCapsulePath(cr, li, li, sw - li * 2, sh - li * 2,
+                    Math.min(sw - li * 2, sh - li * 2) * 0.48);
+                cr.clip();
+                cr.translate(li, li);
+                const lw2 = sw - li * 2, lh2 = sh - li * 2;
+                cr.scale(lw2 / 80, lh2 / 52);
+                const bar = Math.max(5, Math.min(26, trackPx * 52 / lh2));
+                const mouth = Math.max(18, bar * 1.6);
+                const bt = 26 - bar / 2, bb = 26 + bar / 2;
+                const mt = 26 - mouth / 2, mb = 26 + mouth / 2;
+                const path = () => {
+                    cr.newPath();
+                    cr.moveTo(0, mt);
+                    cr.curveTo(2, mt, 11, bt, 14, bt);
+                    cr.lineTo(46, bt);
+                    cr.arc(46, 26, bar / 2, -Math.PI / 2, Math.PI / 2);
+                    cr.lineTo(14, bb);
+                    cr.curveTo(11, bb, 2, mb, 0, mb);
+                    cr.closePath();
+                };
+                try {
+                    cr.setSourceRGBA(lc[0], lc[1], lc[2], 0.20);
+                    path();
+                    cr.setLineWidth(3.2);
+                    cr.stroke();
+                } catch (e) {}
+                cr.setSourceRGBA(lc[0], lc[1], lc[2], 0.96);
+                path();
+                cr.fill();
+                cr.restore();
+            }
+            if (rim) {
+                cr.save();
+                const lw = Math.max(1.2, Math.min(1.6, Math.min(sw, sh) * 0.10));
+                _jellyCapsulePath(cr, lw / 2, lw / 2, sw - lw, sh - lw,
+                    Math.min(sw, sh) * 0.48);
+                cr.setSourceRGBA(0.07, 0.07, 0.07, 0.55);
+                cr.setLineWidth(lw);
+                cr.stroke();
+                cr.restore();
+            }
+        } catch (e) {}
+        try { cr.$dispose(); } catch (e) {}
+    });
+    return area;
+}
+
+/* Mac graphic style switch: same physics as the Pulsar jelly demo toggle
+ * (GTK switch), at the size of the macOS 26 reference (56x24 track, 33x20
+ * white pill knob): spring scale 1.20 x 1.32 on press (k=700, c=8), speed
+ * squash while swiping (1.18+s, 1.32-s*0.62, k=820, c=10), back to 1 with
+ * k=620, c=11. The knob can be swiped across the track like the GTK switch
+ * and turns into a liquid-glass lens while held. */
+const JSWITCH_W = 56, JSWITCH_H = 24, JSWITCH_KNOB_W = 33, JSWITCH_KNOB_H = 20, JSWITCH_PAD = 2;
+function mkJellySwitch(on, onChange) {
+    const track = new St.Button({
+        toggle_mode: true, checked: !!on, style_class: 'mac-switch',
+        x_align: Clutter.ActorAlign.END, y_align: Clutter.ActorAlign.CENTER, can_focus: true,
+    });
+    const knob = new St.Widget({
+        style_class: 'mac-switch-knob',
+        width: JSWITCH_KNOB_W, height: JSWITCH_KNOB_H,
+        y: Math.round((JSWITCH_H - JSWITCH_KNOB_H) / 2),
+        x: on ? (JSWITCH_W - JSWITCH_KNOB_W - JSWITCH_PAD) : JSWITCH_PAD,
+    });
+    knob.set_pivot_point(0.5, 0.5);
+    track.add_child(knob);
+    const syncPseudo = () => {
+        try {
+            if (track.checked) track.add_style_pseudo_class('checked');
+            else track.remove_style_pseudo_class('checked');
+        } catch (e) {}
+    };
+    syncPseudo();
+    const place = (animate) => {
+        const tx = track.checked ? (JSWITCH_W - JSWITCH_KNOB_W - JSWITCH_PAD) : JSWITCH_PAD;
+        try { knob.remove_all_transitions?.(); } catch (e) {}
+        if (animate)
+            knob.ease({x: tx, duration: 150, mode: Clutter.AnimationMode.EASE_OUT_CUBIC});
+        else
+            knob.x = tx;
+    };
+    /* Real spring, same integrator and constants as the GTK jelly demo. */
+    let sx = 1, sy = 1, vx = 0, vy = 0, txS = 1, tyS = 1, sk = 620, sc = 11;
+    let springId = 0, lastT = 0;
+    let pressed = false, lastPx = null, lastPy = null, lastPT = 0, swipeSpeed = 0, lastMoveT = 0;
+    const tick = () => {
+        const now = GLib.get_monotonic_time() / 1000;
+        let dt = lastT ? (now - lastT) / 1000 : 1 / 60;
+        lastT = now;
+        if (dt > 0.05) dt = 0.05;
+        if (pressed) {
+            // Squash proportional to how fast the knob is being swiped (demo).
+            let px = lastPx, py = lastPy;
+            try { [px, py] = global.get_pointer(); } catch (e) {}
+            if (Number.isFinite(px) && Number.isFinite(py)) {
+                if (lastPx === null) {
+                    lastPx = px; lastPy = py; lastPT = now; lastMoveT = now;
+                } else {
+                    const d = Math.hypot(px - lastPx, py - lastPy);
+                    const dts = (now - lastPT) / 1000;
+                    if (dts > 0.0005 && d > 0.2) {
+                        const inst = Math.min(d / dts, 4000);
+                        const alpha = Math.min(1, Math.max(0, dts / 0.060));
+                        swipeSpeed += (inst - swipeSpeed) * alpha;
+                        lastPx = px; lastPy = py; lastPT = now; lastMoveT = now;
+                    }
+                }
+                const t = Math.min(swipeSpeed / 1300, 1);
+                const s = 0.05 + 0.320 * t;
+                if (swipeSpeed > 20)
+                    [txS, tyS, sk, sc] = [1.18 + s, 1.32 - s * 0.62, 820, 10];
+                else if (now - lastMoveT > 90 && lastMoveT > 0)
+                    [txS, tyS, sk, sc] = [1.20, 1.32, 700, 8];
+            }
+        }
+        const n = Math.max(1, Math.min(16, Math.floor(dt / 0.004) + 1));
+        const hstep = dt / n;
+        for (let i = 0; i < n; i++) {
+            vx += (-sk * (sx - txS) - sc * vx) * hstep;
+            vy += (-sk * (sy - tyS) - sc * vy) * hstep;
+            sx += vx * hstep;
+            sy += vy * hstep;
+        }
+        try { knob.scale_x = sx; knob.scale_y = sy; } catch (e) {}
+        if (!pressed && Math.abs(sx - txS) < 0.0015 && Math.abs(vx) < 0.01 &&
+            Math.abs(sy - tyS) < 0.0015 && Math.abs(vy) < 0.01) {
+            sx = txS; sy = tyS; vx = vy = 0;
+            try { knob.scale_x = sx; knob.scale_y = sy; } catch (e) {}
+            springId = 0;
+            lastT = 0;
+            return GLib.SOURCE_REMOVE;
+        }
+        return GLib.SOURCE_CONTINUE;
+    };
+    const spring = (nx, ny, k, c) => {
+        txS = nx; tyS = ny; sk = k; sc = c;
+        if (!springId)
+            springId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, tick);
+    };
+    const setPressed = (on) => {
+        on = !!on;
+        if (pressed === on) return;
+        pressed = on;
+        lastPx = null; lastPy = null; lastPT = 0; swipeSpeed = 0; lastMoveT = 0;
+        try {
+            if (pressed) knob.add_style_class_name('mac-pressed');
+            else knob.remove_style_class_name('mac-pressed');
+        } catch (e) {}
+        if (pressed)
+            spring(1.20, 1.32, 700, 8);
+        else
+            spring(1, 1, 620, 11);
+    };
+    track.connect('notify::checked', () => {
+        syncPseudo();
+        place(true);
+        try { onChange && onChange(track.checked); } catch (e) {}
+    });
+    /* Swipe / press like the GTK switch: the knob follows the pointer across
+     * the track while the button is held and the release picks the side. The
+     * press is taken on the stage before the button's own gesture sees it, so
+     * no click gesture can stay grabbed or half-pressed; a tap toggles checked
+     * here as well. */
+    const maxKnobX = JSWITCH_W - JSWITCH_KNOB_W - JSWITCH_PAD;
+    let dragStartX = 0, dragStartKnobX = 0, dragMoved = false;
+    const hitTrack = (ex, ey) => {
+        // Same pick the editor uses: the actor under the pointer is the switch
+        // (or one of its ancestors), so layout, scale and transforms do not
+        // matter. A bounding-box check is kept as a fallback.
+        try {
+            const a = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE, ex, ey);
+            for (let n = a; n; n = n.get_parent()) {
+                if (n === track)
+                    return true;
+                if (n === global.stage)
+                    break;
+            }
+        } catch (e) {}
+        try {
+            const [tx, ty] = track.get_transformed_position();
+            const [tw, th] = track.get_transformed_size();
+            if (tw > 1 && th > 1 &&
+                ex >= tx - 2 && ex <= tx + tw + 2 && ey >= ty - 4 && ey <= ty + th + 4)
+                return true;
+        } catch (e) {}
+        return false;
+    };
+    const onStageEvent = (actor, event) => {
+        const type = event.type();
+        if (!pressed) {
+            if (type !== Clutter.EventType.BUTTON_PRESS && type !== Clutter.EventType.TOUCH_BEGIN)
+                return Clutter.EVENT_PROPAGATE;
+            let ex = 0, ey = 0;
+            try { [ex, ey] = event.get_coords(); } catch (e) { return Clutter.EVENT_PROPAGATE; }
+            if (!Number.isFinite(ex) || !Number.isFinite(ey))
+                return Clutter.EVENT_PROPAGATE;
+            if (type === Clutter.EventType.BUTTON_PRESS) {
+                let button = 1;
+                try { button = event.get_button(); } catch (e) {}
+                if (button !== 1) return Clutter.EVENT_PROPAGATE;
+            }
+            if (!hitTrack(ex, ey))
+                return Clutter.EVENT_PROPAGATE;
+            try { track.grab_key_focus?.(); } catch (e) {}
+            try { knob.remove_all_transitions?.(); } catch (e) {}
+            dragStartX = ex;
+            dragStartKnobX = knob.x;
+            dragMoved = false;
+            setPressed(true);
+            return Clutter.EVENT_STOP;
+        }
+        if (type === Clutter.EventType.MOTION || type === Clutter.EventType.TOUCH_UPDATE) {
+            let ex = 0;
+            try { [ex] = event.get_coords(); } catch (e) {}
+            if (!Number.isFinite(ex)) return Clutter.EVENT_STOP;
+            const dx = ex - dragStartX;
+            if (Math.abs(dx) > 3) dragMoved = true;
+            if (dragMoved) {
+                let nx = dragStartKnobX + dx;
+                if (nx < 0) nx = 0;
+                if (nx > maxKnobX) nx = maxKnobX;
+                try { knob.x = Math.round(nx); } catch (e) {}
+            }
+            return Clutter.EVENT_STOP;
+        }
+        if (type === Clutter.EventType.BUTTON_RELEASE || type === Clutter.EventType.TOUCH_END) {
+            const want = dragMoved
+                ? (knob.x + JSWITCH_KNOB_W / 2) > JSWITCH_W / 2
+                : !track.checked;
+            setPressed(false);
+            if (want !== !!track.checked) {
+                try { track.checked = want; } catch (e) {}
+            }
+            place(true);
+            return Clutter.EVENT_STOP;
+        }
+        return Clutter.EVENT_PROPAGATE;
+    };
+    let stageId = 0;
+    try {
+        stageId = global.stage.connect('captured-event', onStageEvent);
+        track.connect('destroy', () => {
+            if (stageId) { try { global.stage.disconnect(stageId); } catch (e) {} stageId = 0; }
+            if (springId) { try { GLib.source_remove(springId); } catch (e) {} springId = 0; }
+        });
+    } catch (e) {}
+    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => { place(false); return GLib.SOURCE_REMOVE; });
+    return track;
+}
+
+/* Accent liquid of the slider capsule, the same shape the GTK patch draws in
+ * _gtk_pulsar_draw_glass_liquid(): a bar as thick as the trough, a V flare on
+ * the left edge and a round end. Cairo, so it works at any size. */
+function mkJellyLiquid(w, h) {
+    const area = new St.DrawingArea({
+        style_class: 'mac-slider-liquid',
+        width: w, height: h,
+        reactive: false, can_focus: false,
+    });
+    area.connect('repaint', () => {
+        let cr = null;
+        try { cr = area.get_context(); } catch (e) { return; }
+        try {
+            const [sw, sh] = area.get_surface_size();
+            if (sw < 4 || sh < 4) {
+                cr.$dispose();
+                return;
+            }
+            // Clip to the capsule outline (radius 0.48 of the short side).
+            const r = Math.min(sw, sh) * 0.48;
+            cr.newPath();
+            cr.arc(sw - r, r, r, -Math.PI / 2, 0);
+            cr.arc(sw - r, sh - r, r, 0, Math.PI / 2);
+            cr.arc(r, sh - r, r, Math.PI / 2, Math.PI);
+            cr.arc(r, r, r, Math.PI, 1.5 * Math.PI);
+            cr.closePath();
+            cr.clip();
+            cr.save();
+            cr.scale(sw / 80, sh / 52);
+            const track = 8.0;   // trough 6px + its 2px margin
+            const bar = Math.max(5, Math.min(26, track * 52 / sh));
+            const mouth = Math.max(18, bar * 1.6);
+            const bt = 26 - bar / 2, bb = 26 + bar / 2;
+            const mt = 26 - mouth / 2, mb = 26 + mouth / 2;
+            const path = () => {
+                cr.newPath();
+                cr.moveTo(0, mt);
+                cr.curveTo(2, mt, 11, bt, 14, bt);
+                cr.lineTo(46, bt);
+                cr.arc(46, 26, bar / 2, -Math.PI / 2, Math.PI / 2);
+                cr.lineTo(14, bb);
+                cr.curveTo(11, bb, 2, mb, 0, mb);
+                cr.closePath();
+            };
+            // Soft glow (blurred copy in the patch) under the crisp bar.
+            try {
+                cr.setSourceRGBA(0, 0.5255, 0.9922, 0.22);
+                path();
+                cr.setLineWidth(3.2);
+                cr.stroke();
+            } catch (e) {}
+            cr.setSourceRGBA(0, 0.5255, 0.9922, 1.0);
+            path();
+            cr.fill();
+            cr.restore();
+        } catch (e) {}
+        try { cr.$dispose(); } catch (e) {}
+    });
+    return area;
+}
+
+/* Pulsar jelly slider knob: a white pill like the GTK scale of the jelly demo,
+ * visible only while the pointer is over its tile (or while dragged). On press
+ * it grows and stretches with the exact spring physics of the demo: k=620,
+ * c=12; +20%/+8% base growth, up to +32% along the drag speed, and a glass
+ * capsule behind it (40x34, k=280, c=11, initial velocity 22). */
+const jellySliders = [];
+function syncJellyHover(ptr, editMode) {
+    for (const s of jellySliders) {
+        try {
+            if (!s || (s.is_destroyed && s.is_destroyed) || !s._macJellySetHover)
+                continue;
+            const owner = s._macJellyOwner || s._macJellyWrap || s;
+            if (owner && owner.is_destroyed && owner.is_destroyed)
+                continue;
+            let on = false;
+            if (ptr && !editMode && owner.mapped && owner.get_transformed_size) {
+                const [x, y] = ptr;
+                const [tx, ty] = owner.get_transformed_position();
+                const [tw, th] = owner.get_transformed_size();
+                on = tw > 10 && x >= tx && x <= tx + tw && y >= ty && y <= ty + th;
+            }
+            if (s._macJellyAlwaysShow)
+                on = true;
+            s._macJellySetHover(on);
+        } catch (e) {}
+    }
+}
+function installJellyKnob(slider, opts = {}) {
+    if (!slider)
+        return null;
+    if (slider._macJellyKnob)
+        return slider._macJellyKnob;
+    const w = opts.width ?? 24;
+    const h = opts.height ?? 16;
+    const gw = opts.glassW ?? 36;
+    const gh = opts.glassH ?? 30;
+    const parent = slider.get_parent();
+    if (!parent)
+        return null;
+    const wrap = new St.Widget({
+        layout_manager: new Clutter.FixedLayout(),
+        style_class: 'mac-jelly-wrap',
+        x_expand: true,
+        reactive: false,
+        can_focus: false,
+    });
+    if (opts.verticalExpand)
+        wrap.y_expand = true;
+    const glass = new St.Widget({
+        style_class: 'mac-slider-glass',
+        layout_manager: new Clutter.FixedLayout(),
+        width: gw, height: gh,
+        reactive: false, can_focus: false,
+    });
+    glass.set_pivot_point(0.5, 0.5);
+    glass.opacity = 0;
+    // Top/bottom reflections drawn in Cairo inside the capsule (CSS paints
+    // the body, the dark rim and the shadow).
+    const bloom = mkJellyGlassArt(gw, gh, {body: false, rim: false, liquid: true, trackPx: 6, color: [1, 1, 1]});
+    bloom.set_position(0, 0);
+    glass.add_child(bloom);
+    const knob = new St.Widget({
+        style_class: 'mac-slider-knob',
+        width: w, height: h,
+        reactive: false, can_focus: false,
+    });
+    knob.set_pivot_point(0.5, 0.5);
+    knob.opacity = 0;
+    try {
+        const idx = parent.get_children().indexOf(slider);
+        parent.remove_child(slider);
+        parent.insert_child_at_index(wrap, idx >= 0 ? idx : -1);
+        wrap.add_child(slider);
+        wrap.add_child(glass);
+        wrap.add_child(knob);
+    } catch (e) { return null; }
+    try { slider.add_style_class_name('mac-jelly-slider'); } catch (e) {}
+    slider._macJellyKnob = knob;
+    slider._macJellyGlass = glass;
+    slider._macJellyWrap = wrap;
+    slider._macJellyOwner = opts.owner || null;
+    slider._macJellyAlwaysShow = !!opts.alwaysShow;
+    jellySliders.push(slider);
+    let hover = false;
+    let dragging = false;
+    const setVis = () => {
+        try {
+            // At rest nothing; on hover the small white pill; while pressed /
+            // dragged the pill turns into the liquid-glass capsule with the
+            // V-shaped active line (same swap as the GTK jelly demo).
+            const showGlass = dragging || slider._macJellyAlwaysShow;
+            glass.opacity = showGlass ? 255 : 0;
+            knob.opacity = (hover || slider._macJellyAlwaysShow) && !dragging ? 255 : 0;
+        } catch (e) {}
+    };
+    slider._macJellySetHover = (on) => {
+        on = !!on;
+        if (hover === on) return;
+        hover = on;
+        setVis();
+    };
+    let awCache = 0;
+    const sync = () => {
+        try {
+            let aw = 0, ah = 0;
+            if (wrap.allocation) {
+                aw = wrap.allocation.get_width();
+                ah = wrap.allocation.get_height();
+            }
+            if (!(aw > 0)) aw = wrap.width || 0;
+            if (!(aw > 0)) return;
+            if (!(ah > 0)) ah = opts.height0 ?? 20;
+            awCache = aw;
+            if (slider.width !== aw || slider.height !== ah)
+                slider.set_size(aw, ah);
+            const v = Math.max(0, Math.min(1, Number.isFinite(slider.value) ? slider.value : 0));
+            const kx = Math.max(0, Math.min(aw - w, v * aw - w / 2));
+            knob.set_position(Math.round(kx), Math.round((ah - h) / 2));
+            glass.set_position(Math.round(kx + w / 2 - gw / 2), Math.round((ah - gh) / 2));
+        } catch (e) {}
+    };
+    slider._macSyncKnob = sync;
+    try { wrap.connect('notify::allocation', sync); } catch (e) {}
+    let sx = 1, sy = 1, vx = 0, vy = 0, tx = 1, ty = 1, sk = 620, sc = 12;
+    let gt = 0, gv = 0, vel = 0;
+    let springId = 0, lastT = 0;
+    const tick = () => {
+        const now = GLib.get_monotonic_time() / 1000;
+        let dt = lastT ? (now - lastT) / 1000 : 1 / 60;
+        lastT = now;
+        if (dt > 0.05) dt = 0.05;
+        if (dragging) {
+            // Speed decays while the pointer stops or leaves the slider, so the
+            // stretch goes back to the plain pressed shape instead of staying
+            // stretched forever after the last value change.
+            vel *= Math.exp(-dt / 0.080);
+            if (vel < 1) vel = 0;
+            const t = Math.min(vel / 1800, 1);
+            const stretch = 0.32 * t;
+            tx = 1 + 0.20 + stretch;
+            ty = 1 + 0.08 - stretch * 0.72;
+            sk = 620; sc = 12;
+        } else {
+            vel = 0;
+        }
+        const n = Math.max(1, Math.min(16, Math.floor(dt / 0.004) + 1));
+        const hstep = dt / n;
+        for (let i = 0; i < n; i++) {
+            vx += (-sk * (sx - tx) - sc * vx) * hstep;
+            vy += (-sk * (sy - ty) - sc * vy) * hstep;
+            sx += vx * hstep;
+            sy += vy * hstep;
+            if (dragging) {
+                gv += ((1 - gt) * 280 - gv * 11) * hstep;
+                gt += gv * hstep;
+            }
+        }
+        try {
+            knob.scale_x = sx;
+            knob.scale_y = sy;
+            // The glass capsule grows with its own spring and squashes with the
+            // same scale as the handle, like the C patch does.
+            const gs = dragging ? (0.86 + 0.14 * gt) : 1;
+            glass.scale_x = gs * sx;
+            glass.scale_y = gs * sy;
+        } catch (e) {}
+        const settled = Math.abs(sx - tx) < 0.0015 && Math.abs(vx) < 0.01 &&
+            Math.abs(sy - ty) < 0.0015 && Math.abs(vy) < 0.01;
+        if (settled && !dragging) {
+            sx = tx; sy = ty; vx = vy = 0;
+            try {
+                knob.scale_x = sx; knob.scale_y = sy;
+                glass.scale_x = sx; glass.scale_y = sy;
+            } catch (e) {}
+            springId = 0;
+            lastT = 0;
+            return GLib.SOURCE_REMOVE;
+        }
+        return GLib.SOURCE_CONTINUE;
+    };
+    const kick = () => {
+        if (!springId)
+            springId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 16, tick);
+    };
+    const target = (nx, ny, k, c) => {
+        tx = nx; ty = ny; sk = k; sc = c;
+        kick();
+    };
+    let lastV = Number.isFinite(slider.value) ? slider.value : 0;
+    let lastTdrag = GLib.get_monotonic_time() / 1000;
+    slider.connect('notify::value', () => {
+        sync();
+        const v = Number.isFinite(slider.value) ? slider.value : 0;
+        const now = GLib.get_monotonic_time() / 1000;
+        if (dragging) {
+            const dt = (now - lastTdrag) / 1000;
+            if (dt > 0.0005) {
+                const aw = awCache || (wrap.allocation ? wrap.allocation.get_width() : 0) || 120;
+                const speed = Math.min(Math.abs(v - lastV) * aw / dt, 4000);
+                const alpha = Math.min(1, Math.max(0, 1 - Math.exp(-dt / 0.060)));
+                vel += (speed - vel) * alpha;
+            }
+        }
+        lastV = v;
+        lastTdrag = now;
+    });
+    slider.connect('notify::allocation', sync);
+    slider.connect('drag-begin', () => {
+        dragging = true;
+        hover = true;
+        vel = 0;
+        lastV = Number.isFinite(slider.value) ? slider.value : 0;
+        lastTdrag = GLib.get_monotonic_time() / 1000;
+        gt = 0;
+        gv = 22;
+        setVis();
+        target(1.20, 1.08, 620, 12);
+    });
+    slider.connect('drag-end', () => {
+        dragging = false;
+        vel = 0;
+        setVis();
+        try { glass.opacity = 0; } catch (e) {}
+        target(1, 1, 620, 12);
+    });
+    sync();
+    GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        sync();
+        return GLib.SOURCE_REMOVE;
+    });
+    return knob;
+}
+
+/* Removes the jelly knob and puts the stock Slider back in its parent, so the
+ * PulsarOS graphics get the original slider back. */
+function uninstallJellyKnob(slider) {
+    if (!slider)
+        return;
+    const wrap = slider._macJellyWrap;
+    const knob = slider._macJellyKnob;
+    const glass = slider._macJellyGlass;
+    const ji = jellySliders.indexOf(slider);
+    if (ji >= 0) jellySliders.splice(ji, 1);
+    try { slider.remove_style_class_name('mac-jelly-slider'); } catch (e) {}
+    if (!wrap) {
+        try { slider.remove_style_class_name('mac-jelly-slider'); } catch (e) {}
+        return;
+    }
+    try {
+        const parent = wrap.get_parent();
+        if (parent) {
+            const idx = parent.get_children().indexOf(wrap);
+            parent.remove_child(slider);
+            parent.insert_child_at_index(slider, idx >= 0 ? idx : -1);
+            parent.remove_child(wrap);
+        }
+    } catch (e) {}
+    try { knob && knob.destroy(); } catch (e) {}
+    try { glass && glass.destroy(); } catch (e) {}
+    try { wrap.destroy(); } catch (e) {}
+    try { slider.set_size(-1, -1); } catch (e) {}
+    try {
+        delete slider._macJellyKnob;
+        delete slider._macJellyWrap;
+        delete slider._macJellyGlass;
+        delete slider._macJellyAlwaysShow;
+        delete slider._macSyncKnob;
+    } catch (e) {}
 }
 
 /* ==================== icon micro-animations (glyphs) ====================
@@ -541,6 +1202,472 @@ export function crea(ext, h) {
     let currentKind = null;
     let closing = false;
     let anchor = null;     // actor that triggered opening the detail (used to pivot from it)
+    let anchorRect = null; // its screen rectangle, measured when the sheet opens
+    let morphBusy = false; // opening/return morph in flight: the ticker leaves the pod tags alone
+    let sheetTagged = false; // detailRoot currently carries the LG pod tag (quick-toggle)
+    let morphStashed = []; // tiles/blocks hidden one by one while the pressed block stays on screen
+
+    /* Optional slight enlargement of the main-grid tile under the pointer
+     * (the macOS 27 hover cue), active only while no detail sheet is open. */
+    const HOVER_SCALE = 1.04;
+    let tileHoverOn = true;
+    let hoverWatchId = 0;
+
+    // Chain from the pressed tile up to the block directly under the panel:
+    // the morph keeps that block on screen, as the Notification Center does,
+    // so the block you press is the one that turns into the sheet.
+    function anchorChain(a) {
+        const host = ext._panel;
+        const out = [];
+        if (!a || !host || a === detailRoot)
+            return out;
+        let n = a;
+        try {
+            while (n && n !== host) {
+                out.push(n);
+                n = n.get_parent();
+            }
+        } catch (e) {
+            return [];
+        }
+        if (n !== host)
+            return [];
+        out.reverse();
+        return out;
+    }
+    function stashHide(a) {
+        if (!a || a === detailRoot)
+            return;
+        try {
+            a.remove_all_transitions();
+            a.opacity = 255;
+            a.scale_x = 1;
+            a.scale_y = 1;
+            a.translation_x = 0;
+            a.translation_y = 0;
+            a.hide();
+        } catch (e) {}
+        morphStashed.push(a);
+    }
+    function unstashMorph() {
+        for (const a of morphStashed.splice(0)) {
+            try {
+                if (!a.is_destroyed)
+                    a.show();
+            } catch (e) {}
+        }
+    }
+    // Every tile back to rest (the blocks fade one by one during the morph,
+    // so a plain show() of their rows would leave them transparent).
+    function resetAllTiles() {
+        const walk = (node) => {
+            try {
+                for (const ch of node.get_children()) {
+                    if (ch === detailRoot)
+                        continue;
+                    if (ch instanceof St.Widget && ch.has_style_class_name('quick-toggle')) {
+                        try {
+                            ch.remove_all_transitions();
+                            ch.opacity = 255;
+                            ch.scale_x = 1;
+                            ch.scale_y = 1;
+                            ch.translation_x = 0;
+                            ch.translation_y = 0;
+                            ch.show();
+                            ch._macHoverZoom = false;
+                            ch._macHoverWait = 0;
+                        } catch (e) {}
+                    }
+                    walk(ch);
+                }
+            } catch (e) {}
+        };
+        if (ext._panel)
+            walk(ext._panel);
+    }
+    // Hide every child of `top` that is not on the chain (plus the pod tiles
+    // sitting next to the pressed one in its row).
+    function hideOffChain(top, chain, pods) {
+        let n = top;
+        for (let i = 1; i < chain.length; i++) {
+            const next = chain[i];
+            try {
+                for (const ch of n.get_children()) {
+                    if (ch === next)
+                        continue;
+                    stashHide(ch);
+                }
+            } catch (e) {}
+            n = next;
+        }
+        try {
+            for (const w of (pods || [])) {
+                if (!w || w === anchor || w === detailRoot || chain.includes(w))
+                    continue;
+                stashHide(w);
+            }
+        } catch (e) {}
+    }
+    // Collapses double triggers (tap on the text area fires both the button's
+    // click and the tile's own release): one opening per gesture.
+    let lastOpenKind = null;
+    let lastOpenMs = 0;
+    let detailClickId = 0;
+
+    /* ---------- style presets: grafica PulsarOS / grafica Mac and
+     * animazione PulsarOS / animazione stile Mac ----------
+     * The choice lives in ~/.config/pulsar-cc/stile.json. The animation preset
+     * is written into animazione.json (the file extension.js reads on every
+     * open), keeping the Pulsar profile aside so switching back restores it. */
+    const STILE_DIR = GLib.build_filenamev([GLib.get_user_config_dir(), 'pulsar-cc']);
+    const STILE_FILE = GLib.build_filenamev([STILE_DIR, 'stile.json']);
+    const ANIM_FILE = GLib.build_filenamev([STILE_DIR, 'animazione.json']);
+    const stile = {style: 'pulsar', animation: 'pulsar', animPulsar: null};
+    let graficaMac = false;
+    const PULSAR_ANIM = {
+        enabled: true, enter: true,
+        enterBase: 0, enterStep: 14, enterDuration: 240, enterSettle: 90,
+        enterScale: 0.94, enterRise: 26, enterOvershoot: 1.02,
+        pressScale: 0.92, pressSquash: 0.06, pressDown: 80, pressUp: 240, pressOvershoot: 1.02,
+        popScale: 1.12, popDown: 110, popUp: 230,
+        iconOut: 80, iconIn: 200,
+        sliderLift: 1.02, sliderUp: 140, sliderDown: 240,
+        jiggle: 0.05,
+    };
+    const MAC_ANIM = {
+        // No entrance cascade in the Mac style: the panel opens as one piece,
+        // and no tile/slider falls in one after another.
+        enabled: true, enter: false,
+        enterBase: 0, enterStep: 0, enterDuration: 0, enterSettle: 0,
+        enterScale: 1.0, enterRise: 0, enterOvershoot: 1.0,
+        pressScale: 0.97, pressSquash: 0.015, pressDown: 70, pressUp: 220, pressOvershoot: 1.0,
+        popScale: 1.03, popDown: 90, popUp: 200,
+        iconOut: 70, iconIn: 170,
+        sliderLift: 1.015, sliderUp: 110, sliderDown: 220,
+        jiggle: 0.0,
+    };
+
+    function loadStile() {
+        try {
+            const s = layoutStore();
+            if (s && !blurWatchId) {
+                try {
+                    blurWatchId = s.connect('changed::blur-radius', () => {
+                        leggiBlur();
+            leggiHoverScale();
+                        refrescaVetro();
+                    });
+                } catch (e) {}
+            }
+            leggiBlur();
+            if (s && s.settings_schema.has_key('style')) {
+                stile.style = s.get_string('style') === 'mac' ? 'mac' : 'pulsar';
+                stile.animation = s.get_string('animation') === 'mac' ? 'mac' : 'pulsar';
+                const ap = s.get_string('anim-pulsar');
+                if (ap) {
+                    try { JSON.parse(ap); stile.animPulsar = ap; } catch (e) {}
+                }
+            } else if (GLib.file_test(STILE_FILE, GLib.FileTest.EXISTS)) {
+                const [, bytes] = GLib.file_get_contents(STILE_FILE);
+                const j = JSON.parse(new TextDecoder().decode(bytes));
+                if (j && (j.style === 'mac' || j.style === 'pulsar')) stile.style = j.style;
+                if (j && (j.animation === 'mac' || j.animation === 'pulsar')) stile.animation = j.animation;
+                if (j && typeof j.animPulsar === 'string' && j.animPulsar) {
+                    try { JSON.parse(j.animPulsar); stile.animPulsar = j.animPulsar; } catch (e) {}
+                }
+            }
+        } catch (e) {}
+        graficaMac = stile.style === 'mac';
+    }
+    function saveStile() {
+        try {
+            const s = layoutStore();
+            if (s && s.settings_schema.has_key('style')) {
+                s.set_string('style', stile.style);
+                s.set_string('animation', stile.animation);
+                s.set_string('anim-pulsar', stile.animPulsar || '');
+                return;
+            }
+            GLib.mkdir_with_parents(STILE_DIR, 0o755);
+            GLib.file_set_contents(STILE_FILE, `${JSON.stringify(stile, null, 4)}\n`);
+        } catch (e) { warn(`stile save: ${e}`); }
+    }
+
+    /* Mac glass preset, set live through pinnaAO on the Quick Settings glass
+     * (CC tiles + detail sheet share it): AO penumbra and an anchored rim light
+     * on the top/bottom edges, dark on the sides, like the reference. */
+    const VETRO_MAC = {
+        // Black inner edge (AO) only where the top/bottom light does not
+        // reach, i.e. the left and right sides; the corners get thinner as
+        // they approach the lit top and bottom edges.
+        ao_intensity: 0.78,
+        ao_radius: 2.4,
+        rim_directional_power: 2.0,
+        light_angle_deg: 270.0,
+        rim_intensity: 1.0,
+        rim_light_color_intensity: 1.0,
+        rim_width: 2.4,
+        rim_power: 3.0,
+    };
+    /* Blur behind the whole Mac control centre: Liquid Glass has a single
+     * blur for the Quick Settings glass, so Mac style uses this value and
+     * PulsarOS gets its own back. It is adjustable from the extension's
+     * preferences (schema key blur-radius). */
+    let macBlurRadius = 6;
+    let blurWatchId = 0;
+    function leggiBlur() {
+        try {
+            const s = layoutStore();
+            if (s && s.settings_schema.has_key('blur-radius'))
+                macBlurRadius = Math.max(0, Math.min(24, s.get_int('blur-radius')));
+        } catch (e) {}
+    }
+    /* The values Liquid Glass itself sets for the uniforms the Mac preset
+     * overrides: kept so PulsarOS gets them back untouched when selected. */
+    let vetroQS = null;
+    let vetroGlass = null;
+    let vetroOrigBlur = 2;
+    // Composite-rect bounds of the Mac backdrop, in monitor coords.
+    let macBgRect = null;
+    let shaderMacRim = false;
+    const vetroOrig = {};
+    function leggiHoverScale() {
+        try {
+            const s = layoutStore();
+            if (!s || !s.settings_schema.has_key('tile-hover-scale'))
+                return;
+            tileHoverOn = s.get_boolean('tile-hover-scale');
+            if (!hoverWatchId) {
+                hoverWatchId = s.connect('changed::tile-hover-scale', () => {
+                    leggiHoverScale();
+                });
+            }
+        } catch (e) {}
+    }
+    function syncHoverZoom(sheetUp) {
+        if (!grid || !grid.get_parent() || morphBusy)
+            return;
+        let ptr = null;
+        try { ptr = global.get_pointer(); } catch (e) {}
+        const now = GLib.get_monotonic_time() / 1000;
+        const pressed = !!(ptr && (ptr[2] & Clutter.ModifierType.BUTTON1_MASK));
+        if (pressed) {
+            // The press animation owns the scale until it settles.
+            for (const a of grid.get_children())
+                a._macHoverWait = now + 320;
+            return;
+        }
+        const active = tileHoverOn && !editMode && !sheetUp && !!ptr && grid.mapped;
+        let gx = 0, gy = 0;
+        if (active)
+            [gx, gy] = grid.get_transformed_position();
+        const defs = layoutDefs();
+        for (const [id, def] of Object.entries(defs)) {
+            const a = def.actor;
+            if (!a || (a.is_destroyed && a.is_destroyed()) || a.get_parent() !== grid)
+                continue;
+            const g = geometry.get(id);
+            let on = false;
+            if (active && g && ptr) {
+                const [px, py] = ptr;
+                on = px >= gx + g.x && px <= gx + g.x + g.w &&
+                    py >= gy + g.y && py <= gy + g.y + g.h;
+            }
+            if (a._macPressed || a._macEntering || a._jellyJiggle || drag || tug)
+                continue;
+            if (a._macHoverWait && now < a._macHoverWait) {
+                a._macHoverZoom = false;
+                continue;
+            }
+            const target = on ? HOVER_SCALE : 1;
+            const cur = Number.isFinite(a.scale_x) ? a.scale_x : 1;
+            if (a._macHoverZoom === on) {
+                // A press or click left the pod at scale 1: restore the hover
+                // scale once the pointer is still on it, or settle it back.
+                if (Math.abs(cur - target) <= 0.02)
+                    continue;
+            }
+            a._macHoverZoom = on;
+            if (Math.abs(cur - target) <= 0.0005)
+                continue;
+            try { a.set_pivot_point(0.5, 0.5); } catch (e) {}
+            a.remove_all_transitions?.();
+            a.ease({scale_x: target, scale_y: target, duration: 140, mode: EASE});
+        }
+    }
+    function refrescaVetro() {
+        if (!vetroQS)
+            return;
+        try {
+            try { vetroGlass?.setBlurRadius?.(graficaMac ? macBlurRadius : vetroOrigBlur); } catch (e) {}
+            if (graficaMac) {
+                for (const [k, v] of Object.entries(VETRO_MAC))
+                    vetroQS.set(k, v);
+                vetroQS.set('mac_rim', 1.0);
+                vetroQS.set('mac_bg', 1.0);
+                return;
+            }
+            for (const k of Object.keys(VETRO_MAC)) {
+                if (Object.prototype.hasOwnProperty.call(vetroOrig, k))
+                    vetroQS.set(k, vetroOrig[k]);
+            }
+            vetroQS.set('ao_intensity', 0.0);
+            vetroQS.set('shadow_intensity', 0.0);
+            vetroQS.set('shadow_radius', 0.0);
+            vetroQS.set('mac_rim', 0.0);
+            vetroQS.set('mac_bg', 0.0);
+        } catch (e) {}
+    }
+    function applyGrafica() {
+        graficaMac = stile.style === 'mac';
+        try {
+            const p = ext._panel;
+            if (p) {
+                if (graficaMac) p.add_style_class_name('mac-style-mac');
+                else p.remove_style_class_name('mac-style-mac');
+            }
+        } catch (e) {}
+        syncPopupCorners();
+        try {
+            if (detailRoot)
+                detailRoot._macPodRadius = popupPodRadius;
+        } catch (e) {}
+        try { globalThis.__pulsarLgMacRim?.(graficaMac); } catch (e) {}
+        refrescaVetro();
+        for (const b of [ext._display, ext._sound]) {
+            try {
+                if (!b || !b.slider)
+                    continue;
+                if (graficaMac)
+                    installJellyKnob(b.slider, {width: 24, height: 16, height0: 28, glassW: 30, glassH: 26, owner: b});
+                else
+                    uninstallJellyKnob(b.slider);
+            } catch (e) {}
+        }
+        if (graficaMac) {
+            decorateChevrons();
+        } else {
+            for (const tile of chevrons) {
+                try {
+                    const ic = tile._macChevron;
+                    if (!ic)
+                        continue;
+                    ic.remove_all_transitions?.();
+                    ic.opacity = 0;
+                    ic._macHover = false;
+                } catch (e) {}
+            }
+        }
+    }
+    function applyAnimazione() {
+        try {
+            let cur = null;
+            if (GLib.file_test(ANIM_FILE, GLib.FileTest.EXISTS)) {
+                const [, bytes] = GLib.file_get_contents(ANIM_FILE);
+                try { cur = JSON.parse(new TextDecoder().decode(bytes)); } catch (e) {}
+            }
+            GLib.mkdir_with_parents(STILE_DIR, 0o755);
+            if (stile.animation === 'mac') {
+                // Remember the current Pulsar profile only if the file is not
+                // already the Mac one (Mac profile has jiggle 0).
+                if (cur && !(Number(cur.jiggle) > 0.001))
+                    cur = null;
+                if (cur) {
+                    stile.animPulsar = JSON.stringify(cur);
+                    saveStile();
+                }
+                const base = {...(cur || {}), ...MAC_ANIM};
+                GLib.file_set_contents(ANIM_FILE, `${JSON.stringify(base, null, 4)}\n`);
+            } else {
+                let restore = null;
+                try { restore = stile.animPulsar ? JSON.parse(stile.animPulsar) : null; } catch (e) {}
+                // Pulsar profile already in place: do not rewrite the user's file.
+                if (!restore && cur && Number(cur.jiggle) > 0.001)
+                    return;
+                const base = {...PULSAR_ANIM, ...(restore || {})};
+                GLib.file_set_contents(ANIM_FILE, `${JSON.stringify(base, null, 4)}\n`);
+            }
+        } catch (e) { warn(`animazione style: ${e}`); }
+    }
+
+    /* Hover chevron on the detail-opening blocks, like the reference: a small
+     * "›" appears on the right side while the pointer is on the block. The
+     * tiles have a FixedLayout, so the icon sits at its pixel position; it is
+     * tied to the pointer (checked by the ticker) because child-reactive
+     * widgets make notify::hover unreliable on the tile itself. */
+    const CHEVRON_SZ = 20;
+    const CHEVRON_INSET = 9;
+    const chevrons = [];
+    function decorateChevrons() {
+        const add = (tile) => {
+            if (!tile || tile._macChevron)
+                return;
+            try {
+                const ic = new St.Icon({
+                    gicon: h.symbol('chevron'), icon_size: CHEVRON_SZ,
+                    style_class: 'mac-tile-chevron', reactive: false, can_focus: false,
+                });
+                ic.set_position(0, 0);
+                ic.opacity = 0;
+                ic.translation_x = -3;
+                try { ic.set_pivot_point(0.5, 0.5); } catch (e) {}
+                tile.add_child(ic);
+                tile._macChevron = ic;
+                ic._macHover = false;
+                chevrons.push(tile);
+            } catch (e) {}
+        };
+        add(ext._wifi);
+        add(ext._bt);
+        add(ext._night);
+        add(ext._dnd);
+        add(ext._display);
+        add(ext._sound);
+    }
+    function syncChevrons() {
+        let ptr = null;
+        try { ptr = global.get_pointer(); } catch (e) {}
+        for (const tile of chevrons) {
+            try {
+                const ic = tile._macChevron;
+                if (!ic || (ic.is_destroyed && ic.is_destroyed) ||
+                    (tile.is_destroyed && tile.is_destroyed))
+                    continue;
+                // Right edge, vertically centred, on the tile's real size.
+                // The two sliders carry their title at the top-left and the
+                // bar lower down: there the chevron sits in the empty
+                // top-right corner, a little lower than a quarter of the
+                // height, clear of the bar and of the AirPlay button.
+                const bw = tile.get_width ? tile.get_width() : 0;
+                const bh = tile.get_height ? tile.get_height() : 0;
+                if (bw > 40 && bh > 20) {
+                    const slider = tile === ext._display || tile === ext._sound;
+                    ic.set_position(
+                        Math.round(bw - CHEVRON_INSET - CHEVRON_SZ),
+                        slider ? Math.round(bh * 0.30 - CHEVRON_SZ / 2)
+                            : Math.round((bh - CHEVRON_SZ) / 2));
+                }
+                let on = false;
+                if (graficaMac && ptr && !editMode && tile.mapped && tile.get_parent()) {
+                    const [x, y] = ptr;
+                    const [tx, ty] = tile.get_transformed_position();
+                    const [tw, th] = tile.get_transformed_size();
+                    on = tw > 100 && x >= tx && x <= tx + tw && y >= ty && y <= ty + th;
+                }
+                if (ic._macHover === on)
+                    continue;
+                ic._macHover = on;
+                ic.remove_all_transitions?.();
+                ic.ease({
+                    opacity: on ? 235 : 0,
+                    translation_x: on ? 0 : -3,
+                    duration: 140,
+                    mode: EASE,
+                });
+            } catch (e) {}
+        }
+        syncJellyHover(ptr, editMode);
+    }
 
     /* extension.js falls back to the KEY when it does not know one ("done",
      * "addBlock"), and that string is truthy: the fallback here was therefore
@@ -685,6 +1812,38 @@ export function crea(ext, h) {
         if (Math.abs(lg.get_double('quick-settings-toggle-corner-radius') - POD_RADIUS) > 0.01)
             lg.set_double('quick-settings-toggle-corner-radius', POD_RADIUS);
     } catch (e) { lg = null; /* Liquid Glass not installed */ }
+
+    /* Every Liquid Glass popup gets the same corner as the CC glass: the CC
+     * pods' corner spans POD_RADIUS px along the edge (cornerShape() multiplies
+     * the radius by 1 + corner smoothing, so the requested radius is divided
+     * by that factor). Applied only in the Mac style; when the style goes back
+     * to PulsarOS the original Liquid Glass values are restored. */
+    const POPUP_CORNER_SPAN = POD_RADIUS;
+    const POPUP_RADIUS_KEYS = ['menu-corner-radius', 'panel-menu-corner-radius',
+        'desktop-menu-corner-radius', 'notification-corner-radius', 'osd-corner-radius'];
+    const popupRadiusOrig = {};
+    let popupPodRadius = 0;
+    function syncPopupCorners() {
+        if (!lg)
+            return;
+        try {
+            const schema = lg.settings_schema;
+            for (const k of POPUP_RADIUS_KEYS) {
+                if (!schema.has_key(k) || (k in popupRadiusOrig))
+                    continue;
+                popupRadiusOrig[k] = lg.get_double(k);
+            }
+            const s = schema.has_key('glass-corner-smoothing')
+                ? Math.max(0, Math.min(1, lg.get_double('glass-corner-smoothing'))) : 0;
+            const r = POPUP_CORNER_SPAN / (1 + s);
+            popupPodRadius = graficaMac ? r : 0;
+            for (const k of Object.keys(popupRadiusOrig)) {
+                const want = graficaMac ? r : popupRadiusOrig[k];
+                if (Math.abs(lg.get_double(k) - want) > 0.01)
+                    lg.set_double(k, want);
+            }
+        } catch (e) {}
+    }
 
     /* ---------- glass tone and adaptive text ----------
      * Both belong to the surface that actually frosts the pods, the notification
@@ -988,14 +2147,18 @@ export function crea(ext, h) {
             if (!art || !art.get_style)
                 return;
             const style = art.get_style() || '';
+            // extension.js already places the cover at the card's real size
+            // (40px) from its own cache copy: nothing left to re-apply.
+            if (/background-size:\s*40px/.test(style)) {
+                artApplied = null;
+                return;
+            }
             const m = /background-image:\s*url\("file:\/\/(.*?)"\)/.exec(style);
             if (!m) {
                 artApplied = null;
                 return;
             }
             const url = `file://${m[1]}`;
-            if (artApplied === url && style.includes('background-size: 40px'))
-                return;   // already our copy, at the right size
             const local = copyArt(url);
             if (!local)
                 return;
@@ -1153,22 +2316,20 @@ export function crea(ext, h) {
                 actor._macPodExpY = 1.9;
             } catch (e) {}
         };
-        pill(ext._wifi, 36);
-        pill(ext._bt, 36);
-        pill(ext._night, 36);
-        pill(ext._dnd, 36);
-        pill(ext._ethernet, 36);
+        pill(ext._wifi, 35.5);
+        pill(ext._bt, 35.5);
+        pill(ext._night, 35.5);
+        pill(ext._dnd, 35.5);
         // A little less round than the pills: at 62px tall a capsule read as a
         // lozenge, while the reference keeps a softer, boxier rounded rect.
         pill(ext._display, 26);
         pill(ext._sound, 26);
-        pill(ext._mic, 26);
         /* The option disc inside every pill was a 38% white sheen, which over
          * the dark glass read as a grey circle instead of glass. The fill is
          * painted by controlCenter.js, which the shell caches until a login, so
          * the draw is replaced here on the live shape, same geometry (disc at
          * cx 33, r 19) and much less white. */
-        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet])
+        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd])
             transparentDisc(t);
         /* The whole panel is scaled up by GROW ~5% from the geometry
          * controlCenter.js was built with (146x68 pills, 303x62 sliders,
@@ -1183,21 +2344,22 @@ export function crea(ext, h) {
          * re-imported on every enable. The stylesheet carries the same numbers,
          * so a pod's own CSS box and the pod cannot disagree. */
         const GROW = 1.05;
-        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet]) {
+        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd]) {
             try {
                 if (!t || t._macTall)
                     continue;
-                const W = 153, H = 73;
+                const W = 153, H = 71;
+                const TW = W - 65 - (graficaMac ? 18 : 0);
                 t.set_size(W, H);
                 t.shape?.set_size(W, H);
                 if (t.textBtn) {
-                    t.textBtn.set_size(W - 65, H);      // text width 88
-                    t.textBtn.set_position(62, 0);      // was 59
+                    t.textBtn.set_size(TW, H);
+                    t.textBtn.set_position(62, 0);
                 }
                 if (t.textBox)
-                    t.textBox.set_size(W - 65, H);
+                    t.textBox.set_size(TW, H);
                 for (const l of [t.titleLabel, t.subLabel])
-                    l && (l.width = W - 65);
+                    l && (l.width = TW);
                 t._macTall = true;
             } catch (e) { /* not there yet */ }
         }
@@ -1243,12 +2405,12 @@ export function crea(ext, h) {
          * edge exactly where the text block starts. Done here, on the
          * live pods, because controlCenter.js is cached by the shell until a
          * login; the hit area and the glyph follow the disc. */
-        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd, ext._ethernet]) {
+        for (const t of [ext._wifi, ext._bt, ext._night, ext._dnd]) {
             try {
                 const sh = t && t.shape;
                 if (!sh || sh._macDiscFit)
                     continue;
-                const W = sh.width || 153, H = sh.height || 73;
+                const W = sh.width || 153, H = sh.height || 71;
                 sh.set_pivot_point(33 / W, 0.5);          // about the disc itself
                 sh.scale_x = sh.scale_y = 1;
                 sh.translation_x = 3;                     // cx 33 -> 36
@@ -1274,15 +2436,17 @@ export function crea(ext, h) {
                     m.shape?.set_size(153, 153);
                     if (m.art) {
                         m.art.set_size(40, 40);
-                        m.art.set_position(15, 15);
+                        m.art.set_position(15, 14);
                     }
                     for (const l of [m.titleLabel, m.subLabel])
                         l && (l.width = 153 - 30);
-                    m.titleLabel?.set_position(15, 70);
-                    m.subLabel?.set_position(15, 89);
+                    // Cover 15..55, title 71..89, subtitle 91..106, then the
+                    // centred controls 106..138: no line sits on the glyphs.
+                    m.titleLabel?.set_position(15, 71);
+                    m.subLabel?.set_position(15, 91);
                     if (m.controls) {
-                        m.controls.set_size(153, 30);
-                        m.controls.set_position(0, 102);
+                        m.controls.set_size(153, 32);
+                        m.controls.set_position(0, 106);
                     }
                     m._macSquareFit = true;
                 }
@@ -1354,7 +2518,7 @@ export function crea(ext, h) {
      * controls moved by the same factor (they are positioned in the pod's own
      * coordinates by controlCenter.js). */
     function fitSliders() {
-        for (const b of [ext._display, ext._sound, ext._mic]) {
+        for (const b of [ext._display, ext._sound]) {
             try {
                 if (!b || b._macSliderFit)
                     continue;
@@ -1447,6 +2611,16 @@ export function crea(ext, h) {
             if (dndG && !('rotation_angle_z' in dndG.actor))
                 warn('glyphs: rotation_angle_z unavailable, the tilt is off');
 
+            // Mac graphic style only: jelly knobs on the two main sliders and
+            // the hover chevrons on the blocks that open a detail panel.
+            if (graficaMac) {
+                if (ext._display?.slider)
+                    installJellyKnob(ext._display.slider, {width: 30, height: 20, height0: 28, owner: ext._display});
+                if (ext._sound?.slider)
+                    installJellyKnob(ext._sound.slider, {width: 30, height: 20, height0: 28, owner: ext._sound});
+                decorateChevrons();
+            }
+
             // The other extension may have been re-enabled since the last time,
             // which would have replaced the quieted theme sync.
             muteThemePrompt();
@@ -1479,11 +2653,11 @@ export function crea(ext, h) {
     const GRID_COLS = 4;
     const CELL_W = 70;
     const GAP_X = 38 / 3;
-    const ROW_H = 73;
-    const GAP_Y = 12;
+    const ROW_H = 71;
+    const GAP_Y = 11;
     const SLIDER_H = 72;
     const MEDIA_S = 153;
-    const MEDIA_H = ROW_H * 2 + GAP_Y;   // 158, the player spans two rows
+    const MEDIA_H = ROW_H * 2 + GAP_Y;   // 153, the player spans two rows
 
     let grid = null;               // St.Widget with a FixedLayout inside .mac-cc
     let gridLayout = [];           // [{id, span, col, row}] — explicit cells
@@ -1505,18 +2679,16 @@ export function crea(ext, h) {
     function layoutDefs() {
         return {
             wifi: {kind: 'toggle', span: 2, actor: ext._wifi, name: 'Wi-Fi'},
-            media: {kind: 'media', span: 2, actor: ext._mediaTile, name: tr('media', 'Música')},
+            media: {kind: 'media', span: 2, actor: ext._mediaTile, name: tr('media', 'Player')},
             bluetooth: {kind: 'toggle', span: 2, actor: ext._bt, name: 'Bluetooth'},
-            night: {kind: 'toggle', span: 2, actor: ext._night, name: tr('night', 'Modo nocturno')},
-            stage: {kind: 'circle', span: 1, actor: ext._stage, name: 'Stage Manager'},
-            mirror: {kind: 'circle', span: 1, actor: ext._mirror, name: tr('mirror', 'Duplicar pantalla')},
-            dark: {kind: 'circle', span: 1, actor: ext._dark, name: tr('dark', 'Modo oscuro')},
-            shot: {kind: 'circle', span: 1, actor: ext._shot, name: tr('shot', 'Captura')},
-            focus: {kind: 'toggle', span: 2, actor: ext._dnd, name: tr('focus', 'Concentración')},
-            ethernet: {kind: 'toggle', span: 2, actor: ext._ethernet, name: 'Ethernet'},
-            display: {kind: 'slider', span: 4, actor: ext._display, name: tr('display', 'Pantalla')},
-            sound: {kind: 'slider', span: 4, actor: ext._sound, name: tr('sound', 'Sonido')},
-            mic: {kind: 'slider', span: 4, actor: ext._mic, name: tr('mic', 'Micrófono')},
+            night: {kind: 'toggle', span: 2, actor: ext._night, name: tr('night', 'Luce notturna')},
+            stage: {kind: 'circle', span: 1, actor: ext._stage, name: tr('stage', 'Stage Manager')},
+            mirror: {kind: 'circle', span: 1, actor: ext._mirror, name: tr('mirror', 'Mirroring')},
+            dark: {kind: 'circle', span: 1, actor: ext._dark, name: tr('dark', 'Dark Mode')},
+            shot: {kind: 'circle', span: 1, actor: ext._shot, name: tr('shot', 'Screenshot')},
+            focus: {kind: 'toggle', span: 2, actor: ext._dnd, name: tr('focus', 'Focus')},
+            display: {kind: 'slider', span: 4, actor: ext._display, name: tr('display', 'Display')},
+            sound: {kind: 'slider', span: 4, actor: ext._sound, name: tr('sound', 'Suono')},
         };
     }
     // The panel exactly as it ships: every block has its own cell, so a drag
@@ -1533,10 +2705,8 @@ export function crea(ext, h) {
         {id: 'dark', span: 1, col: 0, row: 3},
         {id: 'shot', span: 1, col: 1, row: 3},
         {id: 'focus', span: 2, col: 2, row: 3},
-        {id: 'ethernet', span: 2, col: 0, row: 4},
-        {id: 'display', span: 4, col: 0, row: 5},
-        {id: 'sound', span: 4, col: 0, row: 6},
-        {id: 'mic', span: 4, col: 0, row: 7},
+        {id: 'display', span: 4, col: 0, row: 4},
+        {id: 'sound', span: 4, col: 0, row: 5},
     ];
 
     /* Footprint of a block in cells. */
@@ -1791,21 +2961,22 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 t._macPodRadius = 35;
                 t._macPodRadiusX = 35;
             } else {
+                const tw = w - 65 - (graficaMac ? 18 : 0);
                 if (t.textBtn) {
-                    t.textBtn.set_size(w - 65, h);
+                    t.textBtn.set_size(tw, h);
                     t.textBtn.set_position(62, 0);
                 }
                 if (t.textBox)
-                    t.textBox.set_size(w - 65, h);
+                    t.textBox.set_size(tw, h);
                 for (const l of [t.titleLabel, t.subLabel])
-                    l && (l.width = w - 65);
+                    l && (l.width = tw);
                 size(t.bubble, 38, 38);
                 pos(t.bubble, 17, Math.round((h - 38) / 2));
                 if (t.shape)
                     t.shape.translation_x = 3;
                 sqGlyph(t, false, morph);
-                t._macPodRadius = 36;
-                t._macPodRadiusX = 36;
+                t._macPodRadius = 35.5;
+                t._macPodRadiusX = 35.5;
             }
             t._macPodExpX = 2.88;
             t._macPodExpY = 1.9;
@@ -2013,19 +3184,8 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                     out.push({id: it.id, span: want, col, row});
                 }
             }
-            if (out.length) {
-                if (!seen.has('mic') && defs.mic) {
-                    const soundIdx = out.findIndex(e => e.id === 'sound');
-                    const soundRow = soundIdx >= 0 ? out[soundIdx].row : 5;
-                    out.splice(soundIdx >= 0 ? soundIdx + 1 : out.length, 0, {
-                        id: 'mic',
-                        span: 4,
-                        col: 0,
-                        row: soundRow >= 0 ? soundRow + 1 : -1
-                    });
-                }
+            if (out.length)
                 return out;
-            }
         } catch (e) { warn(`layout parse: ${e && (e.message || e)}`); }
         return DEFAULT_LAYOUT.map((it) => ({...it}));
     }
@@ -2267,33 +3427,6 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     /* Drop a block on a cell. If that cell is taken, the nearest free one is
      * used: the block lands where the hand left it instead of jumping to a
      * computed packing slot, and nothing else moves. */
-    /* Controls that can live in the top bar as an icon of their own
-     * (pulsar-menu-bar builds them); the list is `bar-controls` of the widgets
-     * settings. */
-    const BAR_PINNABLE = ['sound', 'mic', 'display', 'dark', 'night', 'focus'];
-    let barSettings;
-    function barStore() {
-        if (barSettings !== undefined)
-            return barSettings;
-        try {
-            const schema = Gio.SettingsSchemaSource.get_default()
-                .lookup('org.gnome.shell.extensions.liquidglass-widgets', true);
-            barSettings = schema && schema.has_key('bar-controls')
-                ? new Gio.Settings({settings_schema: schema}) : null;
-        } catch (e) { barSettings = null; }
-        return barSettings;
-    }
-    function barControls() {
-        try { return barStore()?.get_strv('bar-controls') ?? []; } catch (e) { return []; }
-    }
-    function toggleBarControl(id) {
-        const s = barStore();
-        if (!s)
-            return;
-        const cur = barControls();
-        s.set_strv('bar-controls', cur.includes(id) ? cur.filter(x => x !== id) : [...cur, id]);
-    }
-
     function editOverlay(id, def) {
         const g = geometry.get(id) || {w: 70, h: 70};
         const ov = new St.Widget({
@@ -2312,27 +3445,6 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         // never sees the press either.
         del.connect('button-press-event', () => { removeItem(id); return Clutter.EVENT_STOP; });
         ov.add_child(del);
-        /* Pin: the same control as its own icon in the top bar. Only the ones
-         * the bar knows how to build get the button. */
-        if (BAR_PINNABLE.includes(id)) {
-            const pinned = barControls().includes(id);
-            const pin = new St.Button({
-                style_class: 'mac-edit-badge mac-edit-pin' + (pinned ? ' mac-edit-pinned' : ''),
-                can_focus: false,
-                reactive: true,
-                child: new St.Icon({icon_name: 'view-pin-symbolic', icon_size: 12}),
-            });
-            pin.set_position(Math.max(0, g.w - 24), 4);
-            pin.connect('button-press-event', () => {
-                toggleBarControl(id);
-                if (barControls().includes(id))
-                    pin.add_style_class_name('mac-edit-pinned');
-                else
-                    pin.remove_style_class_name('mac-edit-pinned');
-                return Clutter.EVENT_STOP;
-            });
-            ov.add_child(pin);
-        }
         if (def.kind === 'toggle') {
             const rz = new St.Button({
                 label: '⇥',
@@ -2884,7 +3996,6 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             can_focus: false,
         });
         hit.set_position(0, 0);
-        hit._macAddId = id;
         hit.connect('clicked', () => addItem(id));
         cell.add_child(hit);
         previewAt.set(id, a);
@@ -2931,7 +4042,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
              * waiting side by side, a slider taking a row of its own. */
             if (missing.length) {
                 shelf.add_child(new St.Label({
-                    text: tr('shelf', 'Disponibles'),
+                    text: tr('shelf', 'Disponibili'),
                     style_class: 'mac-edit-drawer-label',
                     x_align: Clutter.ActorAlign.CENTER,
                 }));
@@ -2953,13 +4064,13 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 box.add_child(shelf);
             } else {
                 box.add_child(new St.Label({
-                    text: tr('allBlocks', 'Todos los controles están en el panel'),
+                    text: tr('allBlocks', 'Tutti i blocchi sono nel pannello'),
                     style_class: 'mac-edit-drawer-label',
                     x_align: Clutter.ActorAlign.CENTER,
                 }));
             }
             const reset = new St.Button({
-                label: tr('reset', 'Restablecer'),
+                label: tr('reset', 'Ripristina'),
                 style_class: 'mac-edit-drawer-item mac-edit-reset',
                 can_focus: false,
                 x_align: Clutter.ActorAlign.CENTER,
@@ -3033,7 +4144,6 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     let pointerWatchId = 0;
     let pointerWatchFrame = false;   // the pending source is a compositor later
     let pointerWasDown = false;
-    let pendingAdd = null;           // a shelf piece pressed, not yet pulled
 
     /* One sample per DRAWN frame, on the compositor's clock, instead of a 16 ms
      * timer. The timer drifts against the frame clock: it fired twice inside
@@ -3058,40 +4168,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             return GLib.SOURCE_REMOVE;
         const [x, y, mods] = ptr;
         const down = !!(mods & Clutter.ModifierType.BUTTON1_MASK);
-        /* A piece of the shelf is taken by pressing it and pulling: once the
-         * pointer has moved, the block joins the grid under the pointer and
-         * carries on as an ordinary drag (a plain tap still adds it, below). */
         if (editMode && down && !pointerWasDown && !drag && !tug) {
-            let t = null;
-            try {
-                t = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE,
-                    Math.round(x), Math.round(y));
-            } catch (e) {}
-            for (let a = t; a; a = a.get_parent()) {
-                if (a._macAddId) {
-                    pendingAdd = {id: a._macAddId, x, y};
-                    break;
-                }
-            }
-        }
-        if (pendingAdd) {
-            if (!down || drag) {
-                pendingAdd = null;
-            } else if (Math.hypot(x - pendingAdd.x, y - pendingAdd.y) > 6) {
-                const {id} = pendingAdd;
-                pendingAdd = null;
-                addItem(id);
-                const pod = layoutDefs()[id]?.actor;
-                if (pod && pod._macPodId) {
-                    try {
-                        pod.remove_all_transitions();
-                        pod.opacity = 255;
-                    } catch (e) {}
-                    startDragAt(pod, x, y);
-                }
-            }
-        }
-        if (editMode && down && !pointerWasDown && !drag && !tug && !pendingAdd) {
             let target = null;
             try {
                 target = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE,
@@ -3163,7 +4240,7 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         editMode = on;
         try {
             if (editLabel)
-                editLabel.text = on ? tr('done', 'Listo') : editLabelText;
+                editLabel.text = on ? tr('done', 'Fatto') : editLabelText;
         } catch (e) {}
         if (on) {
             rebuildBadges();
@@ -3400,6 +4477,8 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 return;
             }
             muteThemePrompt();
+            loadStile();
+            applyGrafica();
             readAccentHex();
             applyAccent();
             scrubTextColors();
@@ -3415,6 +4494,30 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 syncTile(k, false);
             settle('wifi');
             startTilePoll();
+        });
+    } catch (e) {}
+
+    // Pressing the top-bar CC button while a detail is open: go back to the CC
+    // (instant, no animation) and keep the menu open. The event is stopped so
+    // the button does not close the menu; a second press, now on the CC, closes
+    // it normally.
+    try {
+        detailClickId = global.stage.connect('captured-event', (_s, ev) => {
+            if (ev.type() !== Clutter.EventType.BUTTON_PRESS && ev.type() !== Clutter.EventType.TOUCH_BEGIN)
+                return Clutter.EVENT_PROPAGATE;
+            if (!detailRoot || !detailRoot.visible || !currentKind)
+                return Clutter.EVENT_PROPAGATE;
+            const menu = ext._qs?.menu;
+            if (!menu || !menu.isOpen)
+                return Clutter.EVENT_PROPAGATE;
+            let my = 0;
+            try { my = ev.get_coords()[1]; } catch (e) { return Clutter.EVENT_PROPAGATE; }
+            let ph = 40;
+            try { ph = Main.panel.height || 40; } catch (e) {}
+            if (my > ph + 4)
+                return Clutter.EVENT_PROPAGATE;
+            backInstant();
+            return Clutter.EVENT_STOP;
         });
     } catch (e) {}
 
@@ -3459,12 +4562,17 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         detailRoot = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL, style_class: 'mac-cc-detail',
             visible: false, opacity: 0, x_expand: true,
+            /* Nothing of the popup may paint outside its own box while it
+             * grows out of the pressed block (or shrinks back). */
+            clip_to_allocation: true,
         });
+        detailRoot._macPodRadius = popupPodRadius;
         // Tag as a Liquid Glass pod, same as the tiles (see asGlassToggle).
         try { h.asGlassToggle && h.asGlassToggle(detailRoot); } catch (e) {}
         host.add_child(detailRoot);
         detailCont = new St.BoxLayout({
             orientation: Clutter.Orientation.VERTICAL,
+            style_class: 'mac-cc-detail-cont',
             x_expand: true,
             x_align: Clutter.ActorAlign.FILL,
         });
@@ -3542,12 +4650,6 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     function sep() { return new St.Widget({style_class: 'mac-panel-sep', height: 1, x_expand: true}); }
     function section(t) { return new St.Label({text: String(t), style_class: 'mac-panel-section', x_expand: true}); }
 
-    function backRow() {
-        const b = new St.Button({style_class: 'mac-panel-back mac-panel-item', x_expand: true,
-            child: mkRow('go-previous-symbolic', tr('back', 'Atrás'))});
-        b.connect('clicked', () => back());
-        return b;
-    }
     function headerRow(title, sw) {
         const r = new St.BoxLayout({style_class: 'mac-panel-header', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
         const lab = new St.Label({text: String(title), style_class: 'mac-panel-title', x_expand: true});
@@ -3556,12 +4658,10 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         if (sw) r.add_child(sw);
         return r;
     }
-
-    function settingsRow(cmd, label, chipClass) {
-        const b = new St.Button({style_class: 'mac-panel-item', x_expand: true,
-            child: mkRow('emblem-system-symbolic', label, null, chipClass || 'mac-chip-gray')});
-        b.connect('clicked', () => { launch(cmd); try { ext._qs.menu.close(); } catch (e) {} });
-        return b;
+    function subtitleRow(text) {
+        const l = new St.Label({text: String(text ?? ''), style_class: 'mac-panel-subtitle', x_expand: true});
+        try { l.clutter_text.ellipsize = Pango.EllipsizeMode.END; } catch (e) {}
+        return l;
     }
 
     function infoRow(text) {
@@ -3571,12 +4671,324 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         return l;
     }
 
-    // A non-clickable row: leading chip icon, label, and a switch on the right.
-    function switchRow(iconName, chipClass, label, sw, glyph) {
-        return mkRow(iconName, label, sw, chipClass, glyph);
+    // A text-only row that launches a Settings page and closes the menu, as in
+    // the macOS 26 popups ("Wi-Fi Settings…", "Bluetooth Settings…", ...).
+    function linkRow(label, cmd) {
+        const lab = new St.Label({text: String(label), style_class: 'mac-panel-link-label', x_expand: true, reactive: false});
+        try { lab.clutter_text.ellipsize = Pango.EllipsizeMode.END; } catch (e) {}
+        const b = new St.Button({style_class: 'mac-panel-item mac-panel-link', x_expand: true,
+            child: lab, can_focus: true, reactive: true});
+        b.connect('clicked', () => {
+            if (cmd) launch(cmd);
+            try { ext._qs.menu.close(); } catch (e) {}
+        });
+        return b;
+    }
+
+    function readIntFile(path) {
+        try {
+            const [, bytes] = GLib.file_get_contents(path);
+            const n = parseInt(new TextDecoder().decode(bytes).trim(), 10);
+            return Number.isFinite(n) ? n : null;
+        } catch (e) { return null; }
+    }
+    function backlightDev() {
+        try {
+            const it = Gio.File.new_for_path('/sys/class/backlight')
+                .enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+            let info;
+            while ((info = it.next_file(null))) {
+                const n = info.get_name();
+                if (n && readIntFile(`/sys/class/backlight/${n}/max_brightness`) !== null)
+                    return n;
+            }
+        } catch (e) {}
+        return null;
+    }
+    function readBrightness() {
+        const dev = backlightDev();
+        if (!dev) return null;
+        const max = readIntFile(`/sys/class/backlight/${dev}/max_brightness`);
+        const cur = readIntFile(`/sys/class/backlight/${dev}/brightness`);
+        if (max > 0 && cur !== null)
+            return Math.max(0, Math.min(1, cur / max));
+        return null;
+    }
+    function writeBrightness(v) {
+        try {
+            if (ext._display?.slider && Math.abs((ext._display.slider.value || 0) - v) > 0.005) {
+                ext._display.slider.value = v;
+                return;
+            }
+        } catch (e) {}
+        const dev = backlightDev();
+        if (!dev) return;
+        const max = readIntFile(`/sys/class/backlight/${dev}/max_brightness`) || 100;
+        const val = Math.round(Math.max(0.01, Math.min(1, v)) * max);
+        dbusCall(Gio.DBus.system, 'org.freedesktop.login1', '/org/freedesktop/login1/session/auto',
+            'org.freedesktop.login1.Session', 'SetBrightness',
+            new GLib.Variant('(ssu)', ['backlight', dev, val])).catch(() => {});
+    }
+    function getMixer() {
+        try { ext._mixer ??= Volume.getMixerControl(); return ext._mixer; } catch (e) { return null; }
+    }
+    function writeVolume(v) {
+        try {
+            const m = getMixer();
+            const sink = m?.get_default_sink?.();
+            if (sink) {
+                sink.volume = Math.max(0, Math.min(1, v)) * m.get_vol_max_norm();
+                sink.push_volume();
+            }
+        } catch (e) {}
+        try {
+            if (ext._sound?.slider && Math.abs((ext._sound.slider.value || 0) - v) > 0.001)
+                ext._sound.slider.value = v;
+        } catch (e) {}
+    }
+
+    // Slider row of the display/sound popups: small glyph, jelly slider, glyph.
+    function detailSliderRow({low, high, value, onValue}) {
+        const slider = new Slider(Math.max(0, Math.min(1, Number.isFinite(value) ? value : 0)));
+        slider.x_expand = true;
+        slider.y_align = Clutter.ActorAlign.CENTER;
+        const lowIc = new St.Icon({gicon: h.symbol(low), style_class: 'mac-panel-slider-icon', reactive: false});
+        const highIc = new St.Icon({gicon: h.symbol(high), style_class: 'mac-panel-slider-icon', reactive: false});
+        const row = new St.BoxLayout({style_class: 'mac-panel-slider-row', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        row.add_child(lowIc);
+        row.add_child(slider);
+        row.add_child(highIc);
+        let quiet = true;
+        slider.connect('notify::value', () => {
+            if (quiet) return;
+            try { onValue && onValue(slider.value); } catch (e) {}
+        });
+        if (graficaMac)
+            installJellyKnob(slider, {width: 24, height: 16, height0: 22, glassW: 30, glassH: 26, owner: row});
+        GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => { quiet = false; return GLib.SOURCE_REMOVE; });
+        return {row, slider};
+    }
+
+    // Round toggle with caption below, like Dark Mode / Night Shift in the
+    // Display popup of macOS 26.
+    function roundChoice({kind, label, on, onToggle}) {
+        const glyph = makeGlyph(kind, 20, h, 'mac-panel-icon');
+        glyph.set(!!on, false);
+        const btn = new St.Button({
+            toggle_mode: true, checked: !!on,
+            style_class: 'mac-panel-round', reactive: true, can_focus: true,
+            x_align: Clutter.ActorAlign.CENTER,
+            child: glyph.actor,
+        });
+        const sub = new St.Label({text: on ? tr('onF', 'On') : tr('offF', 'Off'), style_class: 'mac-panel-round-sub', x_align: Clutter.ActorAlign.CENTER});
+        const syncPseudo = (v) => {
+            try {
+                if (v) btn.add_style_pseudo_class('checked');
+                else btn.remove_style_pseudo_class('checked');
+            } catch (e) {}
+        };
+        syncPseudo(!!on);
+        btn.connect('notify::checked', () => {
+            const v = !!btn.checked;
+            syncPseudo(v);
+            sub.text = v ? tr('onF', 'On') : tr('offF', 'Off');
+            glyph.set(v, true);
+            try { onToggle && onToggle(v); } catch (e) {}
+        });
+        const col = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, style_class: 'mac-panel-round-item', x_expand: true});
+        col.add_child(btn);
+        col.add_child(new St.Label({text: label, style_class: 'mac-panel-round-label', x_align: Clutter.ActorAlign.CENTER}));
+        col.add_child(sub);
+        return col;
     }
 
     function skeletonWifi() {
+        let quiet = true;
+        const list = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true, name: 'wifi-list'});
+        const sub = subtitleRow(tr('wifi', 'Wi-Fi'));
+        const refreshList = () => {
+            if (currentKind !== 'wifi' || !detailRoot || !detailRoot.visible) return;
+            populateWifi(list, gen, false, sub).catch(() => {});
+        };
+        const sw = mkJellySwitch(true, (on) => {
+            if (quiet) return;
+            dbusCall(Gio.DBus.system, 'org.freedesktop.NetworkManager', '/org/freedesktop/NetworkManager',
+                'org.freedesktop.DBus.Properties', 'Set',
+                new GLib.Variant('(ssv)', ['org.freedesktop.NetworkManager', 'WirelessEnabled',
+                    new GLib.Variant('b', on)]))
+                .then(() => { refreshList(); syncMainTiles(); })
+                .catch(e => warn(`WirelessEnabled set failed: ${e}`));
+        });
+        // Mirror the real radio state (the switch starts ON only until this lands;
+        // the quiet flag keeps that first sync from firing a Set back at NM).
+        propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', '/org/freedesktop/NetworkManager',
+            'org.freedesktop.NetworkManager', 'WirelessEnabled')
+            .then((on) => { sw.checked = !!on; }).catch(() => {}).then(() => { quiet = false; });
+        detailCont.add_child(headerRow('Wi-Fi', sw));
+        // The line under the title shows the active network, like the
+        // reference; pressing it unfolds the network list.
+        const subBtn = new St.Button({style_class: 'mac-panel-item mac-panel-subrow', x_expand: true,
+            child: sub, can_focus: false, reactive: true});
+        detailCont.add_child(subBtn);
+        detailCont.add_child(sep());
+        detailCont.add_child(linkRow(tr('networkSettings', 'Network Settings…'), 'gnome-control-center network'));
+        detailCont.add_child(linkRow(tr('wifiSettings', 'Wi-Fi Settings…'), 'gnome-control-center wifi'));
+        const listWrap = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
+        listWrap.add_child(sep());
+        listWrap.add_child(section(tr('networks', 'Networks')));
+        listWrap.add_child(scrollList(list));
+        listWrap.visible = false;
+        subBtn.connect('clicked', () => {
+            listWrap.visible = !listWrap.visible;
+            if (listWrap.visible)
+                populateWifi(list, gen, true, sub).catch(() => {});
+        });
+        detailCont.add_child(listWrap);
+        return {list, sub};
+    }
+
+    function skeletonBluetooth() {
+        // BlueZ lives on the SYSTEM bus (not the session bus) and its state is
+        // a property of the Adapter1 object, so resolve the adapter path first.
+        let quiet = true;
+        const sw = mkJellySwitch(true, (on) => {
+            if (quiet) return;
+            findBtAdapter().then((p) => {
+                if (!p) return null;
+                return dbusCall(Gio.DBus.system, 'org.bluez', p, 'org.freedesktop.DBus.Properties', 'Set',
+                    new GLib.Variant('(ssv)', ['org.bluez.Adapter1', 'Powered', new GLib.Variant('b', on)]));
+            }).then(() => {
+                syncMainTiles();
+                if (on)
+                    startBtDiscovery();
+                else
+                    stopBtDiscovery();
+            }).catch(e => warn(`BlueZ Powered set failed: ${e && (e.message || e)}`));
+        });
+        findBtAdapter().then((p) => {
+            if (!p) return null;
+            return propGet(Gio.DBus.system, 'org.bluez', p, 'org.bluez.Adapter1', 'Powered');
+        }).then((on) => {
+            if (on !== null && on !== undefined) sw.checked = !!on;
+        }).catch(() => {}).then(() => { quiet = false; });
+        detailCont.add_child(headerRow('Bluetooth', sw));
+        detailCont.add_child(sep());
+        detailCont.add_child(linkRow(tr('bluetoothSettings', 'Bluetooth Settings…'), 'gnome-control-center bluetooth'));
+        return null;
+    }
+
+    function skeletonDisplay() {
+        const nightOn = !!(ext._colorSettings && ext._colorSettings.get_boolean('night-light-enabled'));
+        const darkOn = !!(ext._ifaceSettings && ext._ifaceSettings.get_string('color-scheme') === 'prefer-dark');
+        detailCont.add_child(headerRow(tr('display', 'Display'), null));
+        const b0 = readBrightness();
+        const init = b0 ?? (Number.isFinite(ext._display?.slider?.value) ? ext._display.slider.value : 0.5);
+        const br = detailSliderRow({
+            low: 'sun-min', high: 'sun-max', value: init,
+            onValue: (v) => writeBrightness(v),
+        });
+        detailCont.add_child(br.row);
+        const pair = new St.BoxLayout({style_class: 'mac-panel-round-row', x_expand: true});
+        pair.add_child(roundChoice({
+            kind: 'contrast', label: tr('darkMode', 'Dark Mode'), on: darkOn,
+            onToggle: (on) => {
+                try { ext._ifaceSettings && ext._ifaceSettings.set_string('color-scheme', on ? 'prefer-dark' : 'default'); } catch (e) {}
+                syncTile('dark', true, on);
+                syncMainTiles();
+            },
+        }));
+        pair.add_child(roundChoice({
+            kind: 'sun', label: tr('night', 'Night Shift'), on: nightOn,
+            onToggle: (on) => {
+                try { ext._colorSettings && ext._colorSettings.set_boolean('night-light-enabled', on); } catch (e) {}
+                syncTile('sun', true, on);
+                syncMainTiles();
+            },
+        }));
+        detailCont.add_child(pair);
+        detailCont.add_child(sep());
+        detailCont.add_child(linkRow(tr('displaySettings', 'Display Settings…'), 'gnome-control-center display'));
+    }
+
+    function skeletonSound() {
+        detailCont.add_child(headerRow(tr('sound', 'Sound'), null));
+        detailCont.add_child(sep());
+        let v0 = 0.5;
+        try {
+            const m = getMixer();
+            const sink = m?.get_default_sink?.();
+            if (sink)
+                v0 = Math.max(0, Math.min(1, sink.volume / m.get_vol_max_norm()));
+            else if (Number.isFinite(ext._sound?.slider?.value))
+                v0 = ext._sound.slider.value;
+        } catch (e) {}
+        const vol = detailSliderRow({
+            low: 'speaker-low', high: 'speaker-high', value: v0,
+            onValue: (v) => writeVolume(v),
+        });
+        detailCont.add_child(vol.row);
+        detailCont.add_child(sep());
+        detailCont.add_child(linkRow(tr('soundSettings', 'Sound Settings…'), 'gnome-control-center sound'));
+    }
+
+    function skeletonFocus() {
+        const dndOn = !!(ext._notifSettings && !ext._notifSettings.get_boolean('show-banners'));
+        const moong = makeGlyph('moon', 18, h, 'mac-panel-icon');
+        moong.set(dndOn, false);
+        const row = new St.BoxLayout({style_class: 'mac-panel-row', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        const chip = new St.Bin({style_class: 'mac-panel-chip mac-chip-round mac-chip-purple',
+            child: moong.actor, x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER});
+        row.add_child(chip);
+        row.add_child(new St.Label({text: tr('dndShort', 'Do Not Disturb'), style_class: 'mac-panel-label', x_expand: true}));
+        const b = new St.Button({style_class: 'mac-panel-item', x_expand: true, child: row});
+        b.connect('clicked', () => {
+            const on = !!(ext._notifSettings && !ext._notifSettings.get_boolean('show-banners'));
+            const next = !on;
+            try { ext._notifSettings && ext._notifSettings.set_boolean('show-banners', !next); } catch (e) {}
+            moong.set(next, true);
+            syncTile('moon', true, next);
+            syncMainTiles();
+        });
+        detailCont.add_child(headerRow(tr('focus', 'Focus'), null));
+        detailCont.add_child(sep());
+        detailCont.add_child(b);
+        detailCont.add_child(sep());
+        detailCont.add_child(linkRow(tr('focusSettings', 'Focus Settings…'), 'gnome-control-center notifications'));
+    }
+
+    /* ---------- PulsarOS graphics: the original detail panels ----------
+     * Kept exactly as they were, so the PulsarOS style is not changed by the
+     * Mac presets. Used while graficaMac is false. */
+    function pulsarBackRow() {
+        const b = new St.Button({style_class: 'mac-panel-back mac-panel-item', x_expand: true,
+            child: mkRow('go-previous-symbolic', tr('back', 'Back'))});
+        b.connect('clicked', () => back());
+        return b;
+    }
+    function pulsarHeaderRow(title, sw) {
+        const r = new St.BoxLayout({style_class: 'mac-panel-header', x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        const lab = new St.Label({text: String(title), style_class: 'mac-panel-title', x_expand: true});
+        try { lab.clutter_text.ellipsize = Pango.EllipsizeMode.END; } catch (e) {}
+        r.add_child(lab);
+        if (sw) r.add_child(sw);
+        return r;
+    }
+    function pulsarSettingsRow(cmd, label, chipClass) {
+        const b = new St.Button({style_class: 'mac-panel-item', x_expand: true,
+            child: mkRow('emblem-system-symbolic', label, null, chipClass || 'mac-chip-gray')});
+        b.connect('clicked', () => { launch(cmd); try { ext._qs.menu.close(); } catch (e) {} });
+        return b;
+    }
+    function pulsarSwitchRow(iconName, chipClass, label, sw, glyph) {
+        return mkRow(iconName, label, sw, chipClass, glyph);
+    }
+    function pulsarSkeletonSimple(title, extra) {
+        detailCont.add_child(sep());
+        detailCont.add_child(pulsarHeaderRow(title, null));
+        detailCont.add_child(sep());
+        if (extra) extra();
+    }
+    function pulsarSkeletonWifi() {
         let quiet = true;
         const list = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true, name: 'wifi-list'});
         const refreshList = () => {
@@ -3592,23 +5004,17 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 .then(() => { refreshList(); syncMainTiles(); })
                 .catch(e => warn(`WirelessEnabled set failed: ${e}`));
         });
-        // Mirror the real radio state (the switch starts ON only until this lands;
-        // the quiet flag keeps that first sync from firing a Set back at NM).
         propGet(Gio.DBus.system, 'org.freedesktop.NetworkManager', '/org/freedesktop/NetworkManager',
             'org.freedesktop.NetworkManager', 'WirelessEnabled')
             .then((on) => { sw.checked = !!on; }).catch(() => {}).then(() => { quiet = false; });
-        detailCont.add_child(backRow());
-        detailCont.add_child(headerRow('Wi-Fi', sw));
-        detailCont.add_child(section(tr('networks', 'Redes')));
+        detailCont.add_child(pulsarHeaderRow('Wi-Fi', sw));
+        detailCont.add_child(section(tr('networks', 'Networks')));
         detailCont.add_child(scrollList(list));
         detailCont.add_child(sep());
-        detailCont.add_child(settingsRow('gnome-control-center wifi', tr('wifiSettings', 'Ajustes de Wi-Fi…'), 'mac-chip-blue'));
+        detailCont.add_child(pulsarSettingsRow('gnome-control-center wifi', tr('wifiSettings', 'Wi-Fi Settings…'), 'mac-chip-blue'));
         return list;
     }
-
-    function skeletonBluetooth() {
-        // BlueZ lives on the SYSTEM bus (not the session bus) and its state is
-        // a property of the Adapter1 object, so resolve the adapter path first.
+    function pulsarSkeletonBluetooth() {
         let quiet = true;
         const list = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true, name: 'bt-list'});
         const refreshList = () => {
@@ -3622,9 +5028,6 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 return dbusCall(Gio.DBus.system, 'org.bluez', p, 'org.freedesktop.DBus.Properties', 'Set',
                     new GLib.Variant('(ssv)', ['org.bluez.Adapter1', 'Powered', new GLib.Variant('b', on)]));
             }).then(() => {
-                // Re-arm the scan and re-read, otherwise the list keeps showing
-                // the pre-toggle (or empty) state. Also refresh the main tiles so
-                // the Bluetooth pill stops claiming the old state.
                 syncMainTiles();
                 if (on) {
                     startBtDiscovery();
@@ -3642,105 +5045,15 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         }).then((on) => {
             if (on !== null && on !== undefined) sw.checked = !!on;
         }).catch(() => {}).then(() => { quiet = false; });
-        detailCont.add_child(backRow());
-        detailCont.add_child(headerRow('Bluetooth', sw));
-        detailCont.add_child(section(tr('devices', 'Dispositivos')));
+        detailCont.add_child(pulsarHeaderRow('Bluetooth', sw));
+        detailCont.add_child(section(tr('devices', 'Devices')));
         detailCont.add_child(scrollList(list));
         detailCont.add_child(sep());
-        detailCont.add_child(settingsRow('gnome-control-center bluetooth', tr('btSettings', 'Ajustes de Bluetooth…'), 'mac-chip-blue'));
+        detailCont.add_child(pulsarSettingsRow('gnome-control-center bluetooth', tr('bluetoothSettings', 'Bluetooth Settings…'), 'mac-chip-blue'));
         return list;
     }
 
-    function skeletonSound() {
-        detailCont.add_child(backRow());
-        detailCont.add_child(sep());
-        detailCont.add_child(headerRow(tr('sound', 'Sonido'), null));
-        detailCont.add_child(sep());
-        detailCont.add_child(section(tr('output', 'Dispositivos de salida')));
-        const listOut = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
-        detailCont.add_child(scrollList(listOut));
-        detailCont.add_child(sep());
-        detailCont.add_child(section(tr('input', 'Dispositivos de entrada')));
-        const listIn = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, x_expand: true});
-        detailCont.add_child(scrollList(listIn));
-        detailCont.add_child(sep());
-        detailCont.add_child(settingsRow('gnome-control-center sound', tr('soundSettings', 'Ajustes de sonido…'), 'mac-chip-blue'));
-        populateSound(listOut, listIn);
-    }
-
-    function populateSound(listOut, listIn) {
-        clearChildren(listOut);
-        clearChildren(listIn);
-        try {
-            const mixer = ext._mixer || (h.getMixer ? h.getMixer() : null);
-            if (!mixer) {
-                listOut.add_child(infoRow(tr('noDevices', 'No hay dispositivos.')));
-                return;
-            }
-            const defSink = mixer.get_default_sink();
-            const sinks = mixer.get_sinks() || [];
-            if (!sinks.length) {
-                listOut.add_child(infoRow(tr('noDevices', 'No hay dispositivos de salida.')));
-            } else {
-                for (const sink of sinks) {
-                    const isDefault = defSink && sink.get_id() === defSink.get_id();
-                    const sName = (sink.get_name() || '').toLowerCase();
-                    const iconName = sName.includes('headphone') || sName.includes('bluez')
-                        ? 'audio-headphones-symbolic'
-                        : 'audio-speakers-symbolic';
-                    const right = isDefault ? new St.Label({text: '✓', style_class: 'mac-panel-sub'}) : null;
-                    const row = mkRow(iconName, sink.get_description() || sink.get_name(), right, isDefault ? 'mac-chip-blue' : 'mac-chip-gray');
-                    const b = new St.Button({style_class: 'mac-panel-item', x_expand: true, child: row});
-                    b.connect('clicked', () => {
-                        try {
-                            mixer.set_default_sink(sink);
-                            syncMainTiles();
-                            populateSound(listOut, listIn);
-                        } catch (e) {
-                            warn(`set_default_sink failed: ${e}`);
-                        }
-                    });
-                    listOut.add_child(b);
-                }
-            }
-
-            const defSource = mixer.get_default_source();
-            const sources = mixer.get_sources() || [];
-            if (!sources.length) {
-                listIn.add_child(infoRow(tr('noDevices', 'No hay dispositivos de entrada.')));
-            } else {
-                for (const source of sources) {
-                    const isDefault = defSource && source.get_id() === defSource.get_id();
-                    const iconName = 'audio-input-microphone-symbolic';
-                    const right = isDefault ? new St.Label({text: '✓', style_class: 'mac-panel-sub'}) : null;
-                    const row = mkRow(iconName, source.get_description() || source.get_name(), right, isDefault ? 'mac-chip-purple' : 'mac-chip-gray');
-                    const b = new St.Button({style_class: 'mac-panel-item', x_expand: true, child: row});
-                    b.connect('clicked', () => {
-                        try {
-                            mixer.set_default_source(source);
-                            syncMainTiles();
-                            populateSound(listOut, listIn);
-                        } catch (e) {
-                            warn(`set_default_source failed: ${e}`);
-                        }
-                    });
-                    listIn.add_child(b);
-                }
-            }
-        } catch (e) {
-            warn(`populateSound failed: ${e}`);
-        }
-    }
-
-    function skeletonSimple(title, extra) {
-        detailCont.add_child(backRow());
-        detailCont.add_child(sep());
-        detailCont.add_child(headerRow(title, null));
-        detailCont.add_child(sep());
-        if (extra) extra();
-    }
-
-    async function populateWifi(list, myGen, animate) {
+    async function populateWifi(list, myGen, animate, sub = null) {
         const NM = 'org.freedesktop.NetworkManager';
         try {
             const devs = await dbusCall(Gio.DBus.system, NM, '/org/freedesktop/NetworkManager', NM, 'GetDevices');
@@ -3754,7 +5067,10 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 } catch (e) {}
             }
             if (gen !== myGen) return;
-            if (!wifiDev) { clearChildren(list); list.add_child(infoRow(tr('noWifiDev', 'No Wi-Fi device found.'))); return; }
+            if (!wifiDev) {
+                if (sub) sub.text = tr('off', 'Off');
+                clearChildren(list); list.add_child(infoRow(tr('noWifiDev', 'No Wi-Fi device found.'))); return;
+            }
             const w = (await dbusCall(Gio.DBus.system, NM, wifiDev, 'org.freedesktop.DBus.Properties', 'GetAll',
                 new GLib.Variant('(s)', ['org.freedesktop.NetworkManager.Device.Wireless'])))?.deepUnpack()[0] || {};
             const aps = pget(w, 'AccessPoints', []) || [];
@@ -3769,6 +5085,15 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             }
             rows.sort((x, y) => (y.strength - x.strength) || x.ssid.localeCompare(y.ssid));
             if (gen !== myGen) return;
+            if (sub) {
+                let activeSsid = null;
+                for (const r of rows) {
+                    if (r.path === active) { activeSsid = r.ssid; break; }
+                }
+                const base = tr('wifi', 'Wi-Fi');
+                sub.text = activeSsid ? `${base}: ${activeSsid}`
+                    : (rows.length ? tr('notConnected', 'Not connected') : tr('off', 'Off'));
+            }
             if (!rows.length) { clearChildren(list); list.add_child(infoRow(tr('noNetworks', 'No networks found.'))); return; }
             // Clear right before repopulating (synchronously) so a refresh never
             // leaves the list momentarily empty/flickering.
@@ -3948,46 +5273,251 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         return {px, py, sx, sy};
     }
 
+    function anchorBox() {
+        try {
+            const a = anchor;
+            if (!a) return null;
+            const [ax, ay] = a.get_transformed_position();
+            const [aw, ah] = a.get_transformed_size();
+            if (aw > 2 && ah > 2)
+                return {x: ax, y: ay, w: aw, h: ah};
+        } catch (e) {}
+        return null;
+    }
+
+    // The sheet opens the way the Notification Center does: the other blocks
+    // drift away and fade, then the sheet starts EXACTLY over the rectangle of
+    // the block you pressed (top-left pivot + translate + scale) and travels to
+    // its own place and size while its text fades in. It reads as the pressed
+    // block itself opening and morphing into the panel.
     function swapIn(onDone) {
         if (!detailRoot) {
             try { onDone && onDone(); } catch (e) {}
             return;
         }
-        // Hide the main tiles but keep `.mac-cc` itself visible: the detail
-        // sheet is one of its children now (a sibling of the tiles), so it is
-        // treated by Liquid Glass exactly like them.
-        for (const k of (refreshMainKids() || [])) { try { k.hide(); } catch (e) {} }
-        detailRoot.visible = true;
-        detailRoot.opacity = 0;
-        const t = anchorTransform();
-        detailRoot.set_pivot_point(t.px, t.py);
-        detailRoot.scale_x = t.sx;
-        detailRoot.scale_y = t.sy;
-        // Grow out of the pill. The ease stays monotonic (no overshoot past 1.0):
-        // Liquid Glass rebuilds the pod's blur region every time its size changes,
-        // so an overshoot would make it grow, shrink and rebuild again — and that
-        // stutter is what made the reveal feel choppy.
-        //
-        // A pod's own opacity does not touch its Liquid Glass (only its content),
-        // so the fade here is the *text* arriving. It starts almost immediately
-        // and runs for most of the (now slower) stretch, so the text comes in
-        // together with the glass instead of popping in once the sheet is already
-        // open: the opening reads as one long, calm motion.
-        //
-        // onDone is still called when the reveal ends, for anything that must wait
-        // for it; the row lists no longer use it — they start earlier and trickle
-        // in (see addRowStaggered) so the sheet fills while it is still growing.
-        detailRoot.ease({opacity: 255, delay: 60, duration: 280, mode: EASE});
-        detailRoot.ease({
-            scale_x: 1,
-            scale_y: 1,
-            duration: 340,
-            mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
-            onComplete: () => { try { onDone && onDone(); } catch (e) {} },
+        const myGen = gen;
+        const kids = refreshMainKids() || [];
+        morphBusy = true;
+        // No pod for the sheet while it waits hidden: Liquid Glass must not
+        // draw its glass until the morph has been parked on the pressed block.
+        setSheetTag(false);
+        // Never show an old/empty sheet while the blocks fade: hide it first.
+        try {
+            detailRoot.remove_all_transitions();
+            detailRoot.hide();
+            detailRoot.opacity = 0;
+            detailRoot.set_pivot_point(0.5, 0.5);
+            detailRoot.translation_x = 0;
+            detailRoot.translation_y = 0;
+            detailRoot.scale_x = 1;
+            detailRoot.scale_y = 1;
+        } catch (e) {}
+        if (!anchorRect) anchorRect = anchorBox();
+        const a = anchorRect;
+        // The pressed block stays on screen: it is the one that morphs into
+        // the sheet. Only the other blocks fade away, as in the Notification
+        // Center: no movement, no scale, one property.
+        morphStashed = [];
+        const chain = a ? anchorChain(anchor) : [];
+        const chainTop = chain.length ? chain[0] : null;
+        for (const k of kids) {
+            if (!k || k === detailRoot)
+                continue;
+            if (!a) {
+                try { k.remove_all_transitions(); k.opacity = 255; k.hide(); } catch (e) {}
+                continue;
+            }
+            if (chainTop && k === chainTop)
+                continue;
+            try {
+                k.remove_all_transitions();
+                k.ease({opacity: 0, duration: 80, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+            } catch (e) {}
+        }
+        if (a) {
+            for (const w of (glassTagged || [])) {
+                if (!w || w === anchor || w === detailRoot)
+                    continue;
+                try {
+                    w.remove_all_transitions();
+                    w.ease({opacity: 0, duration: 80, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+                } catch (e) {}
+            }
+        }
+        const finish = () => {
+            try { onDone && onDone(); } catch (e) {}
+        };
+        const startMorph = () => {
+            if (gen !== myGen) return;
+            // Hide the tiles but keep `.mac-cc` itself visible: the detail
+            // sheet is one of its children, so Liquid Glass treats it like them.
+            // Clearing the fade transitions first stops work on hidden actors.
+            for (const k of kids) {
+                if (!k || k === detailRoot)
+                    continue;
+                if (chainTop && k === chainTop) {
+                    // Keep the pressed block and its row on screen: the sheet
+                    // is parked exactly over it and takes over from there.
+                    hideOffChain(k, chain, glassTagged);
+                    continue;
+                }
+                try {
+                    k.remove_all_transitions();
+                    k.opacity = 255;
+                    k.hide();
+                } catch (e) {}
+            }
+            // Park the sheet on the pressed block BEFORE showing it: the first
+            // painted frame is already the small block, never the full sheet.
+            try {
+                detailRoot.remove_all_transitions();
+                detailRoot.opacity = 0;
+                let rw = 0, rh = 0;
+                if (a) {
+                    const host = ext._panel;
+                    let rx = a.x, ry = a.y;
+                    if (host) {
+                        const [hx, hy] = host.get_transformed_position();
+                        const [hw, hh] = host.get_transformed_size();
+                        let padL = 22, padT = 22;
+                        try {
+                            const tn = host.get_theme_node();
+                            if (tn) { padL = tn.get_padding(St.Side.LEFT); padT = tn.get_padding(St.Side.TOP); }
+                        } catch (e) {}
+                        rx = hx + padL;
+                        ry = hy + padT;
+                        rw = hw - padL * 2;
+                        rh = hh - padT * 2;
+                    }
+                    if (rw > 2 && rh > 2) {
+                        detailRoot.set_pivot_point(0, 0);
+                        detailRoot.translation_x = a.x - rx;
+                        detailRoot.translation_y = a.y - ry;
+                        detailRoot.scale_x = Math.max(0.05, a.w / rw);
+                        detailRoot.scale_y = Math.max(0.05, a.h / rh);
+                    } else {
+                        detailRoot.set_pivot_point(0.5, 0.5);
+                        detailRoot.scale_x = 0.92;
+                        detailRoot.scale_y = 0.92;
+                    }
+                }
+            } catch (e) {}
+            detailRoot.visible = true;
+            // Start the morph only on the first allocated frame (the signal
+            // runs before the paint of that frame, like the Notification
+            // Center does): an ease created before the actor is mapped is lost.
+            let allocId = 0;
+            let started = false;
+            const avvia = () => {
+                if (started || gen !== myGen)
+                    return;
+                started = true;
+                if (allocId) {
+                    try { detailRoot.disconnect(allocId); } catch (e) {}
+                    allocId = 0;
+                }
+                try {
+                    detailRoot.remove_all_transitions();
+                    if (a) {
+                        // Park on the block using the sheet's FINAL origin (the
+                        // panel's content corner): while the pressed row is
+                        // still on screen the sheet is laid out lower down,
+                        // and measuring it now put the start above the tile.
+                        const host = ext._panel;
+                        let rx = a.x, ry = a.y;
+                        if (host) {
+                            const [hx, hy] = host.get_transformed_position();
+                            let padL = 22, padT = 22;
+                            try {
+                                const tn = host.get_theme_node();
+                                if (tn) {
+                                    padL = tn.get_padding(St.Side.LEFT);
+                                    padT = tn.get_padding(St.Side.TOP);
+                                }
+                            } catch (e) {}
+                            rx = hx + padL;
+                            ry = hy + padT;
+                        }
+                        const fw = Math.max(1, detailRoot.width > 1 ? detailRoot.width : detailRoot.get_width());
+                        const fh = Math.max(1, detailRoot.height > 1 ? detailRoot.height : detailRoot.get_height());
+                        detailRoot.set_pivot_point(0, 0);
+                        detailRoot.translation_x = a.x - rx;
+                        detailRoot.translation_y = a.y - ry;
+                        detailRoot.scale_x = Math.max(0.05, a.w / fw);
+                        detailRoot.scale_y = Math.max(0.05, a.h / fh);
+                        // Now that the first frame is already the small block,
+                        // hide the pressed tile and hand the sheet back to
+                        // Liquid Glass in the same call: the pod continues on
+                        // the very same rectangle and grows with the ease.
+                        try { if (chainTop) chainTop.hide(); } catch (e) {}
+                        setSheetTag(true);
+                        morphBusy = false;
+                        detailRoot.ease({
+                            translation_x: 0,
+                            translation_y: 0,
+                            scale_x: 1,
+                            scale_y: 1,
+                            duration: 300,
+                            mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                            onComplete: () => {
+                                if (gen !== myGen) return;
+                                try {
+                                    detailRoot.set_pivot_point(0.5, 0.5);
+                                    detailRoot.translation_x = 0;
+                                    detailRoot.translation_y = 0;
+                                    detailRoot.scale_x = 1;
+                                    detailRoot.scale_y = 1;
+                                } catch (e) {}
+                                try {
+                                    jiggle(detailRoot, {amp: 0.012, cross: 0.45, response: 0.3, damping: 0.3, swap: true, drift: 2, tilt: 6});
+                                } catch (e) {}
+                                finish();
+                            },
+                        });
+                    } else {
+                        detailRoot.set_pivot_point(0.5, 0.5);
+                        detailRoot.scale_x = 0.92;
+                        detailRoot.scale_y = 0.92;
+                        try { if (chainTop) chainTop.hide(); } catch (e) {}
+                        setSheetTag(true);
+                        morphBusy = false;
+                        detailRoot.ease({
+                            scale_x: 1,
+                            scale_y: 1,
+                            duration: 260,
+                            mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+                            onComplete: finish,
+                        });
+                    }
+                    // The text arrives while the glass is still growing.
+                    detailRoot.ease({opacity: 255, delay: 140, duration: 180, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+                } catch (e) {
+                    finish();
+                }
+            };
+            try {
+                allocId = detailRoot.connect('notify::allocation', () => avvia());
+            } catch (e) {}
+            try { detailRoot.queue_relayout && detailRoot.queue_relayout(); } catch (e) {}
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 34, () => { avvia(); return GLib.SOURCE_REMOVE; });
+        };
+        if (!a) {
+            startMorph();
+            return;
+        }
+        // 95ms: the others' fade is 90ms, so the layout does not change while
+        // they are still half visible.
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 95, () => {
+            startMorph();
+            return GLib.SOURCE_REMOVE;
         });
     }
 
     function resetMainInstant() {
+        morphBusy = false;
+        setSheetTag(false);
+        unstashMorph();
+        resetAllTiles();
         if (detailRoot) {
             try {
                 detailRoot.hide();
@@ -4001,6 +5531,13 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     function open(kind, a) {
         try {
             if (closing) return true;
+            // One opening per gesture: the same block can fire twice in the
+            // same frame (click + release). The second call is ignored.
+            const nowMs = Date.now();
+            if (lastOpenKind === kind && nowMs - lastOpenMs < 400)
+                return true;
+            lastOpenKind = kind;
+            lastOpenMs = nowMs;
             if (a) anchor = a;
             if (currentKind === kind && detailRoot && detailRoot.visible) { back(); return true; }
             gen++;
@@ -4016,12 +5553,39 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             currentKind = kind;
 
             let list = null;
-            if (kind === 'wifi') list = skeletonWifi();
-            else if (kind === 'bluetooth') list = skeletonBluetooth();
-            else if (kind === 'sound') skeletonSound();
-            else if (kind === 'display') skeletonSimple(tr('display', 'Pantalla'), () => {
+            let wifiSub = null;
+            const macStyle = graficaMac;
+            if (macStyle) {
+                if (kind === 'wifi') {
+                    const r = skeletonWifi();
+                    list = r.list;
+                    wifiSub = r.sub;
+                }
+                else if (kind === 'bluetooth') skeletonBluetooth();
+                else if (kind === 'sound') skeletonSound();
+                else if (kind === 'display') skeletonDisplay();
+                else if (kind === 'focus') skeletonFocus();
+                else { resetMainInstant(); return false; }
+            } else if (kind === 'wifi') list = pulsarSkeletonWifi();
+            else if (kind === 'bluetooth') list = pulsarSkeletonBluetooth();
+            else if (kind === 'sound') pulsarSkeletonSimple(tr('sound', 'Sound'), () => {
+                detailCont.add_child(section(tr('outputDevices', 'Output Devices')));
+                const spk = makeGlyph('speaker', 16, h, 'mac-panel-icon');
+                spk.set(true, false);
+                spk.pulse();
+                const out = mkSwitch(true, (on) => {
+                    spk.set(on, true);
+                    if (on) {
+                        spk.pulse();
+                        if (tiles.speaker) tiles.speaker.pulse();
+                    }
+                });
+                detailCont.add_child(pulsarSwitchRow('audio-volume-high-symbolic', 'mac-chip-purple', tr('output', 'Output'), out, spk));
+                detailCont.add_child(sep());
+                detailCont.add_child(pulsarSettingsRow('gnome-control-center sound', tr('soundSettings', 'Sound Settings…'), 'mac-chip-purple'));
+            });
+            else if (kind === 'display') pulsarSkeletonSimple(tr('display', 'Display'), () => {
                 const nightOn = !!(ext._colorSettings && ext._colorSettings.get_boolean('night-light-enabled'));
-                // The sun sets (and the moon rises) when night light is enabled.
                 const sun = makeGlyph('sun', 16, h, 'mac-panel-icon');
                 sun.set(nightOn, false);
                 const night = mkSwitch(nightOn, (on) => {
@@ -4030,13 +5594,12 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                     syncTile('sun', true, on);
                     syncMainTiles();
                 });
-                detailCont.add_child(switchRow('weather-clear-night-symbolic', 'mac-chip-orange', tr('night', 'Modo nocturno'), night, sun));
+                detailCont.add_child(pulsarSwitchRow('weather-clear-night-symbolic', 'mac-chip-orange', tr('night', 'Night Shift'), night, sun));
                 detailCont.add_child(sep());
-                detailCont.add_child(settingsRow('gnome-control-center display', tr('displaySettings', 'Ajustes de pantalla…'), 'mac-chip-orange'));
+                detailCont.add_child(pulsarSettingsRow('gnome-control-center display', tr('displaySettings', 'Display Settings…'), 'mac-chip-orange'));
             });
-            else if (kind === 'focus') skeletonSimple(tr('focus', 'Concentración'), () => {
+            else if (kind === 'focus') pulsarSkeletonSimple(tr('dnd', 'Focus'), () => {
                 const dndOn = !!(ext._notifSettings && !ext._notifSettings.get_boolean('show-banners'));
-                // The moon tips over when Do Not Disturb is switched on.
                 const moong = makeGlyph('moon', 16, h, 'mac-panel-icon');
                 moong.set(dndOn, false);
                 const sw = mkSwitch(dndOn, (on) => {
@@ -4045,19 +5608,9 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                     syncTile('moon', true, on);
                     syncMainTiles();
                 });
-                detailCont.add_child(switchRow('notifications-disabled-symbolic', 'mac-chip-purple', tr('dndShort', 'No molestar'), sw, moong));
+                detailCont.add_child(pulsarSwitchRow('notifications-disabled-symbolic', 'mac-chip-purple', tr('dndShort', 'Do Not Disturb'), sw, moong));
                 detailCont.add_child(sep());
-                detailCont.add_child(settingsRow('gnome-control-center notifications', tr('notifSettings', 'Ajustes de notificaciones…'), 'mac-chip-purple'));
-            });
-            else if (kind === 'ethernet') skeletonSimple('Ethernet', () => {
-                const isConnected = !!(ext._ethernet && ext._ethernet._bubble && ext._ethernet._bubble.has_style_pseudo_class('checked'));
-                const ifaceLabel = (ext._ethernet && ext._ethernet._sub && ext._ethernet._sub.text) ? ext._ethernet._sub.text : 'Ethernet';
-                const sw = mkSwitch(isConnected, () => {
-                    ext._toggleEthernet();
-                });
-                detailCont.add_child(switchRow('network-wired-symbolic', 'mac-chip-blue', isConnected ? `Connected (${ifaceLabel})` : 'Wired Ethernet', sw));
-                detailCont.add_child(sep());
-                detailCont.add_child(settingsRow('gnome-control-center network', tr('netSettings', 'Network Settings…'), 'mac-chip-blue'));
+                detailCont.add_child(pulsarSettingsRow('gnome-control-center notifications', tr('notificationsSettings', 'Notification Settings…'), 'mac-chip-purple'));
             });
             else { resetMainInstant(); return false; }
 
@@ -4070,13 +5623,10 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             swapIn(null);
             GLib.timeout_add(GLib.PRIORITY_DEFAULT, 140, () => {
                 if (gen !== myGen) return GLib.SOURCE_REMOVE;
-                if (kind === 'wifi') {
-                    populateWifi(list, myGen, true).catch(e => fail(e, 'wifi'));
-                } else if (kind === 'bluetooth') {
+                if (kind === 'wifi' && list)
+                    populateWifi(list, myGen, true, macStyle ? wifiSub : null).catch(e => fail(e, 'wifi'));
+                else if (!macStyle && kind === 'bluetooth' && list) {
                     populateBluetooth(list, myGen, true).catch(e => fail(e, 'bluetooth'));
-                    // Devices trickle in while the adapter scans, so re-read the
-                    // list a few times instead of waiting a single long beat —
-                    // otherwise the panel sat on "No Bluetooth devices".
                     for (const t of [1500, 3000, 6000, 10000]) {
                         GLib.timeout_add(GLib.PRIORITY_DEFAULT, t, () => {
                             if (gen === myGen && currentKind === 'bluetooth' && detailRoot && detailRoot.visible)
@@ -4104,9 +5654,13 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
             return;
         }
 
-        const t = anchorTransform();
+        const a = anchorRect || anchorBox();
+        const anchActor = anchor;
+        const anchChain = anchActor ? anchorChain(anchActor) : [];
+        const myGen = gen;
+        morphBusy = false;
+        setSheetTag(true);
         detailRoot.remove_all_transitions();
-        detailRoot.set_pivot_point(t.px, t.py);
 
         // The tiles must stay hidden while the sheet contracts back into the
         // pill. They sit *behind* the glass, so revealing them early made the
@@ -4114,55 +5668,174 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         // underneath" the user complained about.
         //
         // Mirror of the reveal: the sheet's content goes first (opacity does not
-        // touch the glass), so what contracts is the bare glass, and only then do
-        // the tiles come back, growing out of their own centre — the panel
-        // shrinking into the pill rather than a panel vanishing and a grid
-        // blinking back.
+        // touch the glass), the bare sheet travels back into the exact
+        // rectangle of the pill, and only then do the tiles come back, growing
+        // out of their own centre.
+        let fx = 0;
+        let fy = 0;
+        let fw = 1;
+        let fh = 1;
+        try {
+            const [tpx, tpy] = detailRoot.get_transformed_position();
+            fx = tpx - detailRoot.translation_x;
+            fy = tpy - detailRoot.translation_y;
+            fw = Math.max(1, detailRoot.width > 1 ? detailRoot.width : detailRoot.get_width());
+            fh = Math.max(1, detailRoot.height > 1 ? detailRoot.height : detailRoot.get_height());
+        } catch (e) {}
+        detailRoot.set_pivot_point(0, 0);
         detailRoot.ease({opacity: 0, duration: 90, mode: EASE});
+        const tx = a ? a.x - fx : 0;
+        const ty = a ? a.y - fy : 0;
+        const sx = a ? Math.max(0.05, a.w / fw) : 0.82;
+        const sy = a ? Math.max(0.05, a.h / fh) : 0.82;
         detailRoot.ease({
-            scale_x: t.sx,
-            scale_y: t.sy,
-            duration: 200,
-            mode: Clutter.AnimationMode.EASE_IN_OUT_CUBIC,
+            translation_x: tx,
+            translation_y: ty,
+            scale_x: sx,
+            scale_y: sy,
+            duration: 240,
+            mode: Clutter.AnimationMode.EASE_IN_CUBIC,
             onComplete: () => {
+                if (gen !== myGen) return;
                 try {
                     detailRoot.hide();
                     detailRoot.remove_all_transitions();
+                    detailRoot.set_pivot_point(0.5, 0.5);
+                    detailRoot.translation_x = 0;
+                    detailRoot.translation_y = 0;
                     detailRoot.scale_x = 1;
                     detailRoot.scale_y = 1;
                     detailRoot.opacity = 255;
                 } catch (e) {}
                 anchor = null;
+                anchorRect = null;
+                setSheetTag(false);
                 // The sheet has fully contracted: the tile glass comes back
                 // in step with the tiles growing out of their own centre,
                 // not 120 ms later mid-fade like the ticker fallback did.
                 togGLassen(true);
-                for (const k of (refreshMainKids() || [])) {
+                unstashMorph();
+                const kidsBack = refreshMainKids() || [];
+                for (const k of kidsBack) {
                     try {
                         k.remove_all_transitions();
+                        k.opacity = 255;
+                        k.scale_x = 1;
+                        k.scale_y = 1;
+                        k.translation_x = 0;
+                        k.translation_y = 0;
                         k.show();
-                        k.set_pivot_point(0.5, 0.5);
-                        k.opacity = 0;
-                        k.scale_x = 0.96;
-                        k.scale_y = 0.96;
-                        k.ease({opacity: 255, scale_x: 1, scale_y: 1, duration: 150, mode: EASE});
                     } catch (e) {}
                 }
+                // The pressed block is already back in its place (it is the
+                // one that just shrank into its tile): it shows at once, the
+                // other tiles grow back out of their centre.
+                const backTiles = [];
+                const raccogli = (node) => {
+                    try {
+                        for (const ch of node.get_children()) {
+                            if (ch === detailRoot)
+                                continue;
+                            if (ch instanceof St.Widget && ch.has_style_class_name('quick-toggle'))
+                                backTiles.push(ch);
+                            raccogli(ch);
+                        }
+                    } catch (e) {}
+                };
+                if (ext._panel)
+                    raccogli(ext._panel);
+                for (const t of backTiles) {
+                    try {
+                        t.remove_all_transitions();
+                        t.translation_x = 0;
+                        t.translation_y = 0;
+                        t.scale_x = 1;
+                        t.scale_y = 1;
+                        t.opacity = 255;
+                        t.show();
+                    } catch (e) {}
+                }
+                for (const t of backTiles) {
+                    if (!anchActor || t === anchActor)
+                        continue;
+                    try {
+                        t.opacity = 0;
+                        t.scale_x = 0.96;
+                        t.scale_y = 0.96;
+                        t.ease({opacity: 255, scale_x: 1, scale_y: 1, duration: 150, mode: EASE});
+                    } catch (e) {}
+                }
+                void anchChain;
             },
         });
+    }
+
+    // Instant return to the CC tiles (top-bar CC button pressed while a detail
+    // is open): no slide, no scale, just the normal glass blur back.
+    function backInstant() {
+        gen++;
+        currentKind = null;
+        stopBtDiscovery();
+        lastOpenKind = null;
+        lastOpenMs = 0;
+        morphBusy = false;
+        setSheetTag(false);
+        unstashMorph();
+        resetAllTiles();
+        if (detailRoot) {
+            try {
+                detailRoot.remove_all_transitions();
+                detailRoot.hide();
+                detailRoot.opacity = 0;
+                detailRoot.set_pivot_point(0.5, 0.5);
+                detailRoot.translation_x = 0;
+                detailRoot.translation_y = 0;
+                detailRoot.scale_x = 1;
+                detailRoot.scale_y = 1;
+            } catch (e) {}
+        }
+        anchor = null;
+        anchorRect = null;
+        togGLassen(true);
+        for (const k of (refreshMainKids() || [])) {
+            try {
+                k.remove_all_transitions();
+                k.opacity = 255;
+                k.scale_x = 1;
+                k.scale_y = 1;
+                k.translation_x = 0;
+                k.translation_y = 0;
+                k.show();
+            } catch (e) {}
+        }
     }
 
     function close() {
         closing = true;
         gen++;
         currentKind = null;
+        morphBusy = false;
+        setSheetTag(false);
+        unstashMorph();
+        resetAllTiles();
         // A pod pulled when the panel closes must not stay off its place.
         endTug();
         stopBtDiscovery();
-        if (detailRoot) { try { detailRoot.hide(); detailRoot.opacity = 0; detailRoot.scale_x = 1; detailRoot.scale_y = 1; } catch (e) {} }
+        if (detailRoot) {
+            try {
+                detailRoot.hide();
+                detailRoot.remove_all_transitions();
+                detailRoot.opacity = 0;
+                detailRoot.set_pivot_point(0.5, 0.5);
+                detailRoot.translation_x = 0;
+                detailRoot.translation_y = 0;
+                detailRoot.scale_x = 1;
+                detailRoot.scale_y = 1;
+            } catch (e) {}
+        }
         togGLassen(true);
-        for (const k of (refreshMainKids() || [])) { try { k.show(); } catch (e) {} }
-        try { anchor = null; } catch (e) {}
+        for (const k of (refreshMainKids() || [])) { try { k.remove_all_transitions(); k.show(); k.opacity = 255; k.scale_x = 1; k.scale_y = 1; k.translation_x = 0; k.translation_y = 0; } catch (e) {} }
+        try { anchor = null; anchorRect = null; } catch (e) {}
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 60, () => { closing = false; return GLib.SOURCE_REMOVE; });
     }
 
@@ -4173,6 +5846,10 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         if (editStageId) {
             try { global.stage.disconnect(editStageId); } catch (e) {}
             editStageId = 0;
+        }
+        if (detailClickId) {
+            try { global.stage.disconnect(detailClickId); } catch (e) {}
+            detailClickId = 0;
         }
         stopTilePoll();
         if (schemeId && iface) {
@@ -4249,11 +5926,11 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         let tries = 0;
         GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
             let trovati = 0;
-            for (const s of [ext._display?.slider, ext._sound?.slider, ext._mic?.slider])
+            for (const s of [ext._display?.slider, ext._sound?.slider])
                 if (s) { trovati++; attaccaGlide(s); }
             // The sliders are built synchronously, so two passes are plenty;
             // keep polling a while for slow machines, then give up quietly.
-            return (trovati >= 3 || ++tries > 25) ? GLib.SOURCE_REMOVE : GLib.SOURCE_CONTINUE;
+            return (trovati >= 2 || ++tries > 25) ? GLib.SOURCE_REMOVE : GLib.SOURCE_CONTINUE;
         });
     }
 
@@ -4295,11 +5972,111 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
         rim_directional_power: 1.20,
     };
 
+    /* ---------- Liquid Glass vs. CSS gradients (Mac and PulsarOS) ----------
+     * In St `background-gradient-start` IS the node's background color, so the
+     * inline `background-color: transparent !important` that Liquid Glass writes
+     * on every pod descendant (ToggleStyles._overrideSubStyles) turns every
+     * two-stop gradient inside a pod into a fade from transparent at the top to
+     * the colour at the bottom: the dark "veil" over switches, knobs, chips,
+     * circles and glyphs. Plain background colours are still left to Liquid
+     * Glass (the glass shows through, as tuned); actors whose CSS declares a
+     * gradient keep their style untouched. ToggleStyles asks `_hasOverride()`
+     * before every write, so reporting true for them is enough; the sub-actors
+     * already cached in `styledSubs` are dropped so `_resamplePod` cannot
+     * re-apply the override behind our back. */
+    const LG_OVERRIDE_INLINE = 'background-color: transparent !important;';
+    const _gradCache = new WeakMap();
+    function _senzaOverride(style) {
+        if (!style || !style.includes(LG_OVERRIDE_INLINE))
+            return null;
+        return style.replace(LG_OVERRIDE_INLINE, '').trim();
+    }
+    function _gradienteNostro(actor) {
+        if (!(actor instanceof St.Widget))
+            return false;
+        let cls = '';
+        try { cls = actor.get_style_class_name?.() || ''; } catch (e) {}
+        const cached = _gradCache.get(actor);
+        if (cached && cached.cls === cls)
+            return cached.on;
+        let on = false;
+        try {
+            const dead = typeof actor.is_destroyed === 'function'
+                ? actor.is_destroyed() : actor.is_destroyed;
+            const p = ext._panel;
+            const pDead = !p || (typeof p.is_destroyed === 'function' ? p.is_destroyed() : p.is_destroyed);
+            if (!dead && !pDead && p.contains(actor)) {
+                const live = actor.get_style() || '';
+                const clean = _senzaOverride(live);
+                if (clean !== null) {
+                    try { actor.set_style(clean || null); } catch (e) {}
+                }
+                const tn = actor.get_theme_node?.();
+                if (tn?.get_background_gradient) {
+                    const g = tn.get_background_gradient();
+                    const type = Array.isArray(g) ? g[0] : g;
+                    on = typeof type === 'number' && type !== St.GradientType.NONE;
+                }
+            }
+        } catch (e) {}
+        _gradCache.set(actor, {cls, on});
+        return on;
+    }
+    function _pulisciEntryGlass(entry) {
+        if (!entry || !Array.isArray(entry.styledSubs))
+            return;
+        for (let i = entry.styledSubs.length - 1; i >= 0; i--) {
+            const rec = entry.styledSubs[i];
+            const a = rec?.actor;
+            if (!a || !_gradienteNostro(a))
+                continue;
+            entry.styledSubs.splice(i, 1);
+            try { if (rec.destroyId) a.disconnect(rec.destroyId); } catch (e) {}
+            try {
+                const cur = _senzaOverride(a.get_style() || '');
+                if (cur !== null) a.set_style(cur || null);
+            } catch (e) {}
+        }
+    }
+    function _shimLiquidGlass(lg) {
+        for (const mgr of [lg?._quickSettingsManager ?? null, lg?._notificationCenterGlass ?? null]) {
+            const ts = mgr?._toggleStyles;
+            if (!ts || typeof ts._hasOverride !== 'function' || typeof ts._overrideSubStyles !== 'function')
+                continue;
+            if (!ts._macGradShim) {
+                ts._macGradShim = true;
+                const origHas = ts._hasOverride.bind(ts);
+                ts._hasOverride = (actor) => {
+                    let had = false;
+                    try { had = origHas(actor); } catch (e) {}
+                    let grad = false;
+                    try { grad = ts._macGradCheck ? ts._macGradCheck(actor) : false; } catch (e) {}
+                    return grad || had;
+                };
+                const origOver = ts._overrideSubStyles.bind(ts);
+                ts._overrideSubStyles = (entry, pod) => {
+                    origOver(entry, pod);
+                    try { ts._macGradPulisci ? ts._macGradPulisci(entry) : null; } catch (e) {}
+                };
+            }
+            // The extension can be re-enabled without Liquid Glass reloading:
+            // point the existing wrappers at THIS module instance's hooks.
+            ts._macGradCheck = _gradienteNostro;
+            ts._macGradPulisci = _pulisciEntryGlass;
+            try {
+                if (ts._toggleRegions instanceof Map)
+                    for (const entry of ts._toggleRegions.values())
+                        _pulisciEntryGlass(entry);
+            } catch (e) {}
+        }
+    }
+
     function pinnaAO() {
         /* LG's state object owns both toggles managers (the CC menu and the
          * NC drawer share the class), and each manager owns its glass
          * directly — no actor hunting needed. */
         const lg = Main.extensionManager?.lookup?.(LG_UUID)?.stateObj ?? null;
+        try { _shimLiquidGlass(lg); } catch (e) {}
         for (const mgr of [lg?._quickSettingsManager ?? null, lg?._notificationCenterGlass ?? null]) {
             const glass = mgr?.glass ?? null;
             if (!glass || _pinati.has(glass))
@@ -4309,25 +6086,178 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 continue;
             try {
                 const isNC = mgr === (lg?._notificationCenterGlass ?? null);
-                const setUniform = uniforms.set.bind(uniforms);
-                uniforms.set = (k, v) => setUniform(k, k === 'ao_intensity' ? 0.0
-                    : (isNC && k in NC_RIM) ? NC_RIM[k] : v);
-                uniforms.set('ao_intensity', 0.0);
-                if (isNC)
+                const isQS = !isNC;
+                // Write through UniformState itself: Liquid Glass wraps
+                // uniforms.set to pin ao_intensity at 0 on this glass, which
+                // also swallowed our Mac AO ring (ao_intensity). The raw
+                // setter reaches the shader and keeps the wrapper from
+                // stacking on every disable/enable.
+                const rawSet = Object.getPrototypeOf(uniforms)?.set;
+                const setUniform = rawSet ? rawSet.bind(uniforms)
+                    : uniforms.set.bind(uniforms);
+                if (isQS) {
+                    // Remember what Liquid Glass itself puts in the uniforms the
+                    // Mac preset overrides, so PulsarOS gets them back untouched.
+                    try {
+                        for (const k of Object.keys(VETRO_MAC)) {
+                            if (uniforms.values?.has?.(k))
+                                vetroOrig[k] = uniforms.values.get(k);
+                        }
+                    } catch (e) {}
+                }
+                uniforms.set = (k, v) => {
+                    if (isQS) {
+                        // No drop shadow on the CC / popup glass (Pulsar and Mac).
+                        if (k === 'shadow_intensity' || k === 'shadow_radius')
+                            return setUniform(k, 0.0);
+                        if (graficaMac)
+                            return setUniform(k, Object.prototype.hasOwnProperty.call(VETRO_MAC, k) ? VETRO_MAC[k] : v);
+                        if (k === 'ao_intensity')
+                            return setUniform(k, 0.0);
+                        return setUniform(k, v);
+                    }
+                    return setUniform(k, k === 'ao_intensity' ? 0.0
+                        : (k in NC_RIM) ? NC_RIM[k] : v);
+                };
+                if (isQS) {
+                    vetroQS = uniforms;
+                    vetroGlass = glass;
+                    try {
+                        vetroOrigBlur = lg?.get_int?.('quick-settings-blur-radius') ?? 2;
+                    } catch (e) { vetroOrigBlur = 2; }
+                    refrescaVetro();
+                    // The Mac backdrop lives outside the pod bodies, so the
+                    // composite rect has to cover its box too. Reinstall the
+                    // override from the prototype on every enable: keeping the
+                    // old closure behind a flag left the first (broken) patch
+                    // in place after a hot reload.
+                    try {
+                        const geo = glass._renderer?.geometry;
+                        if (geo) {
+                            const proto = Object.getPrototypeOf(geo);
+                            const baseCR = (proto && proto.compositeRect
+                                ? proto.compositeRect : geo.compositeRect).bind(geo);
+                            geo.compositeRect = () => {
+                                const r = baseCR();
+                                if (!r || !graficaMac || !macBgRect)
+                                    return r;
+                                try {
+                                    const vals = glass._renderer?.uniforms?.values;
+                                    const resW = vals?.get?.('resolution_x') ?? 0;
+                                    const resH = vals?.get?.('resolution_y') ?? 0;
+                                    if (resW >= 1 && resH >= 1) {
+                                        const x0 = Math.max(0, Math.floor(Math.min(r[0], macBgRect[0])));
+                                        const y0 = Math.max(0, Math.floor(Math.min(r[1], macBgRect[1])));
+                                        const x1 = Math.min(Math.round(resW), Math.ceil(Math.max(r[0] + r[2], macBgRect[0] + macBgRect[2])));
+                                        const y1 = Math.min(Math.round(resH), Math.ceil(Math.max(r[1] + r[3], macBgRect[1] + macBgRect[3])));
+                                        if (x1 - x0 >= 2 && y1 - y0 >= 2)
+                                            return [x0, y0, x1 - x0, y1 - y0];
+                                    }
+                                } catch (e) {}
+                                return r;
+                            };
+                        }
+                    } catch (e) {}
+                    // The Mac rim lives in glass.frag (St only supports one
+                    // box-shadow, so CSS could not draw both the white rim and
+                    // the black edge). Reload the shader from disk once so
+                    // disable/enable of this extension is enough to pick it up.
+                    try {
+                        const pipes = glass._renderer?.pipelines;
+                        if (pipes?.load && !shaderMacRim) {
+                            shaderMacRim = true;
+                            const dir = GLib.build_filenamev([GLib.get_user_data_dir(),
+                                'gnome-shell', 'extensions', LG_UUID]);
+                            pipes.load(dir).then(() => {
+                                try { glass._renderer.reloadShaders?.(); } catch (e) {}
+                            }).catch(() => { shaderMacRim = false; });
+                        }
+                    } catch (e) {}
+                } else {
+                    uniforms.set('ao_intensity', 0.0);
                     for (const [k, v] of Object.entries(NC_RIM))
                         uniforms.set(k, v);
-                const origRegions = glass.setGlassRegions.bind(glass);
-                glass.setGlassRegions = (rs) => origRegions((rs ?? []).map((r) => ({
-                    ...r,
-                    x: r.x - GLASS_GROW,
-                    y: r.y - GLASS_GROW,
-                    w: r.w + GLASS_GROW * 2,
-                    h: r.h + GLASS_GROW * 2,
-                })));
+                }
+                // Same for setGlassRegions: replace our previous override
+                // instead of wrapping it, so a hot reload does not leave the
+                // old Mac-backdrop values (and their old uniforms) in the
+                // chain.
+                const gproto = Object.getPrototypeOf(glass);
+                const origRegions = (gproto && gproto.setGlassRegions
+                    ? gproto.setGlassRegions : glass.setGlassRegions).bind(glass);
+                glass.setGlassRegions = (rs) => {
+                    const list = (rs ?? []).map((r) => ({
+                        ...r,
+                        x: r.x - GLASS_GROW,
+                        y: r.y - GLASS_GROW,
+                        w: r.w + GLASS_GROW * 2,
+                        h: r.h + GLASS_GROW * 2,
+                    }));
+                    try {
+                        if (isQS) {
+                            let on = 0;
+                            let cx = 0, cy = 0, hw = 0, hh = 0;
+                            let bgRect = null;
+                            // Region boxes carry 20px of shader padding
+                            // around the visible pod. The backdrop covers
+                            // the visible pods plus a little margin (GROW),
+                            // then fades out over FEATHER px so there is no
+                            // visible boundary: the blur reads as a soft
+                            // gradient from 0 (wallpaper) to full blur.
+                            const PAD = 20, GROW = -30, FEATHER = 72;
+                            if (graficaMac && list.length) {
+                                let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+                                for (const r of list) {
+                                    if (r.x < x0) x0 = r.x;
+                                    if (r.y < y0) y0 = r.y;
+                                    if (r.x + r.w > x1) x1 = r.x + r.w;
+                                    if (r.y + r.h > y1) y1 = r.y + r.h;
+                                }
+                                const bx0 = x0 + PAD, by0 = y0 + PAD;
+                                const bx1 = x1 - PAD, by1 = y1 - PAD;
+                                if (Number.isFinite(x0) && bx1 > bx0 && by1 > by0) {
+                                    cx = (bx0 + bx1) / 2;
+                                    cy = (by0 + by1) / 2;
+                                    hw = (bx1 - bx0) / 2 + GROW;
+                                    hh = (by1 - by0) / 2 + GROW;
+                                    on = 1;
+                                    bgRect = [cx - hw - FEATHER, cy - hh - FEATHER,
+                                        (hw + FEATHER) * 2, (hh + FEATHER) * 2];
+                                }
+                            }
+                            macBgRect = bgRect;
+                            uniforms.set('mac_bg', on);
+                            if (on) {
+                                uniforms.set('mac_bg_cx', cx);
+                                uniforms.set('mac_bg_cy', cy);
+                                uniforms.set('mac_bg_hw', hw);
+                                uniforms.set('mac_bg_hh', hh);
+                                uniforms.set('mac_bg_radius', 48);
+                                uniforms.set('mac_bg_feather', FEATHER);
+                            }
+                        }
+                    } catch (e) {}
+                    return origRegions(list);
+                };
                 _pinati.add(glass);
                 _pinCount++;
             } catch (e) {}
         }
+    }
+    function setSheetTag(on) {
+        try {
+            if (!detailRoot || detailRoot.is_destroyed)
+                return;
+            if (on) {
+                if (!detailRoot.has_style_class_name('quick-toggle'))
+                    detailRoot.add_style_class_name('quick-toggle');
+                sheetTagged = true;
+            } else {
+                if (detailRoot.has_style_class_name('quick-toggle'))
+                    detailRoot.remove_style_class_name('quick-toggle');
+                sheetTagged = false;
+            }
+        } catch (e) {}
     }
     function togGLassen(on) {
         try {
@@ -4373,8 +6303,11 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
                 return GLib.SOURCE_REMOVE;
             }
             pinnaAO();
+            syncChevrons();
             const sheetUp = !!(detailRoot?.visible && detailRoot?.mapped);
-            togGLassen(!sheetUp);
+            if (!morphBusy)
+                togGLassen(!sheetUp);
+            syncHoverZoom(sheetUp);
         } catch (e) { fail(e, 'vetro ticker'); }
         return GLib.SOURCE_CONTINUE;
     });
@@ -4383,67 +6316,17 @@ const MORPH_JIGGLE = 0.04;   // the wobble when a block turns pill <-> circle
     // decorate them once the panel exists (this idle callback runs when
     // enable() has finished).
     GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+        loadStile();
+        applyAnimazione();
+        applyGrafica();
         stampTheme();
         decorateTiles();
         installaGlide();
         return GLib.SOURCE_REMOVE;
     });
 
-    /* A control lent to somebody else (a top-bar popup): the very same actor,
-     * shaped like it is in the panel, goes into `into`; giving it back lets the
-     * grid take it again. Nothing about the control is rebuilt. */
-    /* Controls lent to a bar popup, by id: re-laying the grid out (when one is
-     * given back) must not pull the others out of their popups. */
-    const lentTo = new Map();
 
-    function takeControl(id, into) {
-        const def = layoutDefs()[id];
-        const a = def && def.actor;
-        if (!a || !into)
-            return false;
-        try {
-            a.remove_all_transitions();
-            a.get_parent()?.remove_child(a);
-            a._macPodId = null;
-            a.translation_x = 0;
-            a.translation_y = 0;
-            a.scale_x = 1;
-            a.scale_y = 1;
-            a.opacity = 255;
-            if (def.kind === 'toggle') {
-                fitToggle(a, 2, false);
-            } else if (def.kind === 'circle') {
-                a.set_size(CELL_W, CELL_W);
-                a.shape?.set_size(CELL_W, CELL_W);
-                a.button?.set_size(CELL_W, CELL_W);
-            } else if (def.kind === 'slider') {
-                const w = spanW(GRID_COLS);
-                a.set_size(w, SLIDER_H);
-                a.shape?.set_size(w, SLIDER_H);
-            }
-            a.set_position(0, 0);
-            into.set_child ? into.set_child(a) : into.add_child(a);
-            lentTo.set(id, into);
-            return def.kind;
-        } catch (e) { fail(e, 'take control'); return false; }
-    }
-
-    function returnControl(id) {
-        const def = layoutDefs()[id];
-        const a = def && def.actor;
-        try {
-            lentTo.delete(id);
-            a?.get_parent()?.remove_child(a);
-            applyGrid(false);
-            for (const [other, into] of lentTo) {
-                const oa = layoutDefs()[other]?.actor;
-                if (oa && oa.get_parent() !== into)
-                    takeControl(other, into);
-            }
-        } catch (e) { fail(e, 'return control'); }
-    }
-
-    const api = {open, close, destroy, back, takeControl, returnControl};
+    const api = {open, close, destroy, back};
     // `anchor` is a private closure variable. The shell caches extension.js, so
     // an older build can still be running until the next login; that build sets
     // the anchor through `ext._pan._anchor = <tile>` and then calls open(). Expose
