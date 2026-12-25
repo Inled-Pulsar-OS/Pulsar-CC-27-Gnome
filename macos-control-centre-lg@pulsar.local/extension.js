@@ -284,16 +284,16 @@ const STRINGS = {
 // 'it_IT.UTF-8' -> 'it'; Portuguese keeps its own entry for Brazil.
 function detectLang() {
     try {
-        const raw = (GLib.get_language_names()[0] || 'es').toLowerCase();
+        const raw = (GLib.get_language_names()[0] || 'en').toLowerCase();
         if (raw.startsWith('pt_br') || raw.startsWith('pt-br'))
             return 'pt-br';
         const base = raw.split(/[._-]/)[0];       // it_IT.UTF-8 -> it
         if (STRINGS[base])
             return base;
         const two = base.slice(0, 2);             // zh_CN -> zh
-        return STRINGS[two] ? two : 'es';
+        return STRINGS[two] ? two : 'en';   // C/POSIX/unknown locale -> English, not Spanish
     } catch (e) {
-        return 'es';
+        return 'en';
     }
 }
 const UI_LANG = detectLang();
